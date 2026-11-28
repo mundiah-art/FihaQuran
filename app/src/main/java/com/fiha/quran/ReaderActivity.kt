@@ -24,17 +24,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Swipe
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +49,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -76,8 +79,9 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
- * Layar baca Mushaf 604 halaman dengan HorizontalPager RTL (geser layaknya membuka mushaf asli),
- * double-tap & pinch-to-zoom, mode malam, bookmark, dan slider halaman.
+ * Layar baca Mushaf 604 halaman:
+ * - Mendukung mode Interactive 3D Paper Page Curl (seperti membalik lembaran buku/PDF fisik mengikuti jari)
+ * - Maupun mode Geser Standar (HorizontalPager RTL) yang dapat diganti dari Pengaturan atau tombol di Top Bar.
  */
 class ReaderActivity : ComponentActivity() {
 
@@ -86,7 +90,7 @@ class ReaderActivity : ComponentActivity() {
     }
 
     private lateinit var prefs: Prefs
-    private val bitmapCache = LruCache<Int, Bitmap>(7)
+    private val bitmapCache = LruCache<Int, Bitmap>(9)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -159,23 +163,36 @@ private fun ReaderScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    var currentPage by remember { mutableIntStateOf(initialPage) }
+    var pageCurlEnabled by remember { mutableStateOf(prefs.pageCurlEnabled) }
+    var showBars by remember { mutableStateOf(true) }
+    var nightMode by remember { mutableStateOf(prefs.nightMode) }
+    var isBookmarked by remember(currentPage) { mutableStateOf(prefs.isBookmarked(currentPage)) }
+
     val pagerState = rememberPagerState(
         initialPage = initialPage - 1,
         pageCount = { QuranData.TOTAL_PAGES }
     )
 
-    var showBars by remember { mutableStateOf(true) }
-    var nightMode by remember { mutableStateOf(prefs.nightMode) }
-    val currentPage = pagerState.currentPage + 1
-    var isBookmarked by remember(currentPage) { mutableStateOf(prefs.isBookmarked(currentPage)) }
+    // Sync pagerState when in standard swipe mode
+    LaunchedEffect(pagerState, pageCurlEnabled) {
+        if (!pageCurlEnabled) {
+            snapshotFlow { pagerState.currentPage + 1 }
+                .distinctUntilChanged()
+                .collect { page ->
+                    currentPage = page
+                    prefs.lastPage = page
+                    isBookmarked = prefs.isBookmarked(page)
+                }
+        }
+    }
 
-    LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.currentPage + 1 }
-            .distinctUntilChanged()
-            .collect { page ->
-                prefs.lastPage = page
-                isBookmarked = prefs.isBookmarked(page)
-            }
+    // Keep pagerState aligned when switching from PageCurl mode to Standard Swipe mode
+    LaunchedEffect(pageCurlEnabled) {
+        if (!pageCurlEnabled && pagerState.currentPage != currentPage - 1) {
+            pagerState.scrollToPage(currentPage - 1)
+        }
     }
 
     val currentSurah = QuranData.surahForPage(currentPage)
@@ -186,20 +203,36 @@ private fun ReaderScreen(
             .fillMaxSize()
             .background(if (nightMode) NightBackground else PaperBackground)
     ) {
-        // RTL HorizontalPager agar geser ke kanan = halaman berikutnya (seperti Mushaf cetak)
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-            HorizontalPager(
-                state = pagerState,
-                beyondViewportPageCount = 1,
+        if (pageCurlEnabled) {
+            // Mode 1: Interactive 3D Paper Page Curl (seperti membalik buku fisik mengikuti jari)
+            InteractivePageCurlReader(
+                currentPage = currentPage,
+                nightMode = nightMode,
+                loadPageBitmap = loadPageBitmap,
+                onPageChanged = { newPage ->
+                    currentPage = newPage
+                    prefs.lastPage = newPage
+                    isBookmarked = prefs.isBookmarked(newPage)
+                },
+                onSingleTap = { showBars = !showBars },
                 modifier = Modifier.fillMaxSize()
-            ) { pageIndex ->
-                val pageNumber = pageIndex + 1
-                MushafPageView(
-                    pageNumber = pageNumber,
-                    nightMode = nightMode,
-                    loadPageBitmap = loadPageBitmap,
-                    onSingleTap = { showBars = !showBars }
-                )
+            )
+        } else {
+            // Mode 2: Geser Standar (HorizontalPager RTL)
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 1,
+                    modifier = Modifier.fillMaxSize()
+                ) { pageIndex ->
+                    val pageNumber = pageIndex + 1
+                    MushafPageView(
+                        pageNumber = pageNumber,
+                        nightMode = nightMode,
+                        loadPageBitmap = loadPageBitmap,
+                        onSingleTap = { showBars = !showBars }
+                    )
+                }
             }
         }
 
@@ -241,6 +274,26 @@ private fun ReaderScreen(
                         text = "Juz' $currentJuz  •  Halaman $currentPage",
                         fontSize = 12.sp,
                         color = Color(0xFFCFD8DC)
+                    )
+                }
+
+                // Quick toggle Page Curl vs Standard Swipe
+                IconButton(
+                    onClick = {
+                        pageCurlEnabled = !pageCurlEnabled
+                        prefs.pageCurlEnabled = pageCurlEnabled
+                        Toast.makeText(
+                            context,
+                            if (pageCurlEnabled) "Efek Membalik Kertas (Page Curl) aktif"
+                            else "Mode Geser Standar aktif",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                ) {
+                    Icon(
+                        imageVector = if (pageCurlEnabled) Icons.Outlined.AutoStories else Icons.Outlined.Swipe,
+                        contentDescription = "Ganti Efek Balik Kertas",
+                        tint = if (pageCurlEnabled) Color(0xFF64B5F6) else Color.White
                     )
                 }
 
@@ -321,7 +374,12 @@ private fun ReaderScreen(
                         onValueChange = { sliderValue = it },
                         onValueChangeFinished = {
                             val target = sliderValue.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES)
-                            scope.launch { pagerState.scrollToPage(target - 1) }
+                            currentPage = target
+                            prefs.lastPage = target
+                            isBookmarked = prefs.isBookmarked(target)
+                            if (!pageCurlEnabled) {
+                                scope.launch { pagerState.scrollToPage(target - 1) }
+                            }
                         },
                         valueRange = 1f..QuranData.TOTAL_PAGES.toFloat(),
                         colors = SliderDefaults.colors(

@@ -13,6 +13,11 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean(KEY_NIGHT, false)
         set(value) = sp.edit().putBoolean(KEY_NIGHT, value).apply()
 
+    /** Efek interaktif membalik lembaran kertas buku (Page Curl) seperti aplikasi pembaca buku/PDF. */
+    var pageCurlEnabled: Boolean
+        get() = sp.getBoolean(KEY_PAGE_CURL, true)
+        set(value) = sp.edit().putBoolean(KEY_PAGE_CURL, value).apply()
+
     private fun rawBookmarks(): Set<String> = sp.getStringSet(KEY_BOOKMARKS, null) ?: emptySet()
 
     fun bookmarks(): List<Int> = rawBookmarks().mapNotNull { it.toIntOrNull() }.sorted()
@@ -31,6 +36,7 @@ class Prefs(ctx: Context) {
     private companion object {
         const val KEY_LAST_PAGE = "last_page"
         const val KEY_NIGHT = "night_mode"
+        const val KEY_PAGE_CURL = "page_curl_enabled"
         const val KEY_BOOKMARKS = "bookmarks"
     }
 }

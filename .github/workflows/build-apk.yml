@@ -16,6 +16,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Resize & optimize launcher icons from ic_launcher_raw.png
+        run: |
+          python3 - <<'PY'
+          import os
+          from PIL import Image
+          src = "app/src/main/res/drawable-nodpi/ic_launcher_raw.png"
+          if os.path.exists(src):
+              im = Image.open(src).convert("RGBA")
+              # Resize raw drawable to 512x512 for adaptive foreground
+              im.resize((512, 512), Image.LANCZOS).save(src, optimize=True)
+              sizes = {
+                  "mipmap-mdpi": 48,
+                  "mipmap-hdpi": 72,
+                  "mipmap-xhdpi": 96,
+                  "mipmap-xxhdpi": 144,
+                  "mipmap-xxxhdpi": 192,
+              }
+              for folder, px in sizes.items():
+                  d = os.path.join("app/src/main/res", folder)
+                  os.makedirs(d, exist_ok=True)
+                  resized = im.resize((px, px), Image.LANCZOS)
+                  resized.save(os.path.join(d, "ic_launcher.png"), optimize=True)
+                  resized.save(os.path.join(d, "ic_launcher_round.png"), optimize=True)
+          PY
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
