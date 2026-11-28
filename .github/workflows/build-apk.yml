@@ -16,21 +16,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Resize & optimize launcher icons from ic_launcher_raw.png
-        run: |
-          src="app/src/main/res/drawable-nodpi/ic_launcher_raw.png"
-          if [ -f "$src" ]; then
-            convert "$src" -resize 512x512 "$src"
-            for pair in "mipmap-mdpi:48" "mipmap-hdpi:72" "mipmap-xhdpi:96" "mipmap-xxhdpi:144" "mipmap-xxxhdpi:192"; do
-              folder="${pair%%:*}"
-              px="${pair##*:}"
-              d="app/src/main/res/$folder"
-              mkdir -p "$d"
-              convert "$src" -resize "${px}x${px}" "$d/ic_launcher.png"
-              cp "$d/ic_launcher.png" "$d/ic_launcher_round.png"
-            done
-          fi
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

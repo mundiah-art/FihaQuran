@@ -1,14 +1,55 @@
+import java.awt.Image
+import java.awt.image.BufferedImage
+import javax.imageio.ImageIO
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Otomatis generate mipmap icons dari drawable-nodpi/ic_launcher_raw.png menggunakan Java AWT
+val generateLauncherIcons by tasks.registering {
+    doLast {
+        val rawFile = file("src/main/res/drawable-nodpi/ic_launcher_raw.png")
+        if (rawFile.exists()) {
+            val srcImg = ImageIO.read(rawFile)
+            fun resizeAndWrite(targetFile: File, size: Int) {
+                targetFile.parentFile.mkdirs()
+                val scaled = srcImg.getScaledInstance(size, size, Image.SCALE_SMOOTH)
+                val out = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
+                val g = out.createGraphics()
+                g.drawImage(scaled, 0, 0, null)
+                g.dispose()
+                ImageIO.write(out, "PNG", targetFile)
+            }
+            if (srcImg.width > 512) {
+                resizeAndWrite(rawFile, 512)
+            }
+            val mipmaps = mapOf(
+                "mipmap-mdpi" to 48,
+                "mipmap-hdpi" to 72,
+                "mipmap-xhdpi" to 96,
+                "mipmap-xxhdpi" to 144,
+                "mipmap-xxxhdpi" to 192
+            )
+            for ((dirName, px) in mipmaps) {
+                resizeAndWrite(file("src/main/res/$dirName/ic_launcher.png"), px)
+                resizeAndWrite(file("src/main/res/$dirName/ic_launcher_round.png"), px)
+            }
+        }
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(generateLauncherIcons)
+}
+
 // URL zip assets halaman mushaf di GitHub Release:
 val assetsUrl: String = (findProperty("assetsUrl") as String?)
     ?: "https://github.com/mundiah-art/FihaQuran/releases/download/quran-assets/quran-pages.zip"
 
-val ciVersionCode: Int = (findProperty("versionCode") as String?)?.toIntOrNull() ?: 2
+val ciVersionCode: Int = (findProperty("versionCode") as String?)?.toIntOrNull() ?: 3
 val keystoreFile: String? = System.getenv("KEYSTORE_FILE")
 
 android {
@@ -20,7 +61,7 @@ android {
         minSdk = 24
         targetSdk = 34
         versionCode = ciVersionCode
-        versionName = "1.1.0"
+        versionName = "1.2.0"
         buildConfigField("String", "ASSETS_URL", "\"$assetsUrl\"")
     }
 
