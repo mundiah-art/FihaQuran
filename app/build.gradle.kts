@@ -1,14 +1,14 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// URL zip assets halaman mushaf. Di GitHub Actions otomatis diisi:
-// https://github.com/<owner>/<repo>/releases/download/quran-assets/quran-pages.zip
+// URL zip assets halaman mushaf di GitHub Release:
 val assetsUrl: String = (findProperty("assetsUrl") as String?)
-    ?: "https://github.com/USERNAME/FihaQuran/releases/download/quran-assets/quran-pages.zip"
+    ?: "https://github.com/mundiah-art/FihaQuran/releases/download/quran-assets/quran-pages.zip"
 
-val ciVersionCode: Int = (findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+val ciVersionCode: Int = (findProperty("versionCode") as String?)?.toIntOrNull() ?: 2
 val keystoreFile: String? = System.getenv("KEYSTORE_FILE")
 
 android {
@@ -20,12 +20,13 @@ android {
         minSdk = 24
         targetSdk = 34
         versionCode = ciVersionCode
-        versionName = "1.0.0"
+        versionName = "1.1.0"
         buildConfigField("String", "ASSETS_URL", "\"$assetsUrl\"")
     }
 
     buildFeatures {
         buildConfig = true
+        compose = true
     }
 
     signingConfigs {
@@ -47,7 +48,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Tanpa secret keystore -> ditandatangani debug key (tetap bisa di-install).
             signingConfig = if (keystoreFile != null) {
                 signingConfigs.getByName("release")
             } else {
@@ -67,10 +67,9 @@ android {
     packaging {
         resources {
             excludes += listOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
                 "/META-INF/*.version",
-                "/META-INF/*.kotlin_module",
-                "/kotlin/**",
-                "/DebugProbesKt.bin"
+                "/META-INF/*.kotlin_module"
             )
         }
     }
@@ -86,6 +85,14 @@ android {
     }
 }
 
-// Sengaja TANPA dependency (tanpa AndroidX/Compose) supaya APK sangat kecil.
 dependencies {
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation(platform("androidx.compose:compose-bom:2024.11.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended:1.7.5")
 }

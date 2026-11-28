@@ -1,70 +1,166 @@
 package com.fiha.quran
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
 import android.view.WindowManager
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.ScrollView
-import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Numbers
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 
-/** Layar awal: minta izin penyimpanan & unduh assets bila belum lengkap. */
-class MainActivity : Activity(), AssetDownloader.Listener {
+// ============================================================================
+// 1. DESIGN SYSTEM & COLOR TOKENS
+// ============================================================================
+object QuranColors {
+    val SurfacePrimary = Color(0xFFFFFFFF)
+    val SectionHeader = Color(0xFFCFD8DC)
+    val PrimaryAccent = Color(0xFF1976D2)
+    val InactiveTabText = Color(0xFF78909C)
+    val TextPrimary = Color(0xFF212121)
+    val TextSecondary = Color(0xFF757575)
+    val IconTint = Color(0xFF424242)
+    val DividerColor = Color(0xFFE0E0E0)
+}
 
-    private lateinit var info: TextView
-    private lateinit var status: TextView
-    private lateinit var progress: ProgressBar
-    private lateinit var primary: Button
-    private lateinit var secondary: Button
+class MainActivity : ComponentActivity(), AssetDownloader.Listener {
+
+    private lateinit var prefs: Prefs
+    private var hasPermission by mutableStateOf(false)
+    private var assetsComplete by mutableStateOf(false)
+    private var availablePages by mutableIntStateOf(0)
+    private var downloadState by mutableStateOf(AssetDownloader.state)
+    private var lastReadPage by mutableIntStateOf(1)
+    private var bookmarks by mutableStateOf<List<Int>>(emptyList())
+    private var nightMode by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val pad = dp(20)
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-        }
-        val title = TextView(this).apply {
-            text = "FihaQuran"
-            textSize = 26f
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = Gravity.CENTER
-        }
-        info = TextView(this).apply {
-            textSize = 15f
-            setPadding(0, dp(16), 0, dp(16))
-        }
-        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 1000
-            visibility = View.GONE
-        }
-        status = TextView(this).apply {
-            textSize = 13f
-            setPadding(0, dp(8), 0, dp(16))
-        }
-        primary = Button(this)
-        secondary = Button(this)
+        prefs = Prefs(this)
+        refreshState()
 
-        listOf(title, info, progress, status, primary, secondary).forEach {
-            col.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        setContent {
+            MaterialTheme {
+                QuranMainScreen(
+                    hasPermission = hasPermission,
+                    assetsComplete = assetsComplete,
+                    availablePages = availablePages,
+                    downloadState = downloadState,
+                    lastReadPage = lastReadPage,
+                    bookmarks = bookmarks,
+                    nightMode = nightMode,
+                    onRequestPermission = { requestStoragePermission() },
+                    onStartDownload = { startAssetDownload() },
+                    onCancelDownload = { AssetDownloader.cancel() },
+                    onOpenPage = { page -> openReaderPage(page) },
+                    onToggleNightMode = {
+                        prefs.nightMode = !prefs.nightMode
+                        nightMode = prefs.nightMode
+                        Toast.makeText(
+                            this,
+                            if (nightMode) "Mode malam halaman aktif" else "Mode terang halaman aktif",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onRemoveBookmark = { page ->
+                        prefs.toggleBookmark(page)
+                        bookmarks = prefs.bookmarks()
+                    }
+                )
+            }
         }
-        setContentView(ScrollView(this).apply { addView(col) })
     }
 
     override fun onResume() {
         super.onResume()
         AssetDownloader.listener = this
-        refresh()
+        val wasMissingPerm = !hasPermission
+        refreshState()
+        // Jika izin baru saja diberikan dan assets belum ada, otomatis mulai download!
+        if (wasMissingPerm && hasPermission && !assetsComplete && !AssetDownloader.isRunning) {
+            startAssetDownload()
+        }
     }
 
     override fun onPause() {
@@ -72,79 +168,67 @@ class MainActivity : Activity(), AssetDownloader.Listener {
         super.onPause()
     }
 
-    private fun refresh() {
-        if (!Storage.hasPermission(this)) {
-            info.text = "FihaQuran menyimpan gambar mushaf di folder publik:\n\n" +
-                "${Storage.root.absolutePath}\n\n" +
-                "Folder ini tetap ada walau aplikasi di-uninstall, jadi tidak perlu unduh ulang. " +
-                "Untuk itu dibutuhkan izin \"Akses semua file\"."
-            progress.visibility = View.GONE
-            status.text = ""
-            primary.setup("Berikan izin") { requestStoragePermission() }
-            secondary.visibility = View.GONE
-            return
-        }
-
-        if (AssetDownloader.isRunning) {
-            render(AssetDownloader.state)
-            return
-        }
-
-        if (Storage.isComplete()) {
-            startActivity(Intent(this, ReaderActivity::class.java))
-            finish()
-            return
-        }
-
-        val have = Storage.availableCount()
-        info.text = "Gambar mushaf belum lengkap: $have / ${QuranData.TOTAL_PAGES} halaman.\n\n" +
-            "Akan diunduh dan disimpan di:\n${Storage.pagesDir.absolutePath}\n\n" +
-            "Atau salin sendiri file page001.png – page604.png ke folder itu, lalu tekan \"Cek ulang\"."
-        progress.visibility = View.GONE
-        val st = AssetDownloader.state
-        status.text = if (st.phase == AssetDownloader.Phase.ERROR) "⚠ ${st.message}" else ""
-        primary.setup("Unduh assets") {
-            AssetDownloader.start(BuildConfig.ASSETS_URL)
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            render(AssetDownloader.state)
-        }
-        secondary.setup("Cek ulang") { refresh() }
-    }
-
-    private fun render(s: AssetDownloader.State) {
-        when (s.phase) {
-            AssetDownloader.Phase.DOWNLOADING, AssetDownloader.Phase.EXTRACTING -> {
-                progress.visibility = View.VISIBLE
-                if (s.total > 0) {
-                    progress.isIndeterminate = false
-                    progress.progress = (s.done * 1000 / s.total).toInt()
-                } else {
-                    progress.isIndeterminate = true
-                }
-                status.text = if (s.phase == AssetDownloader.Phase.DOWNLOADING) {
-                    if (s.done == 0L) s.message
-                    else "Mengunduh: ${formatMb(s.done)}" + if (s.total > 0) " / ${formatMb(s.total)}" else ""
-                } else {
-                    "Mengekstrak: ${s.done} / ${s.total} file"
-                }
-                primary.setup("Batal") { AssetDownloader.cancel() }
-                secondary.visibility = View.GONE
-            }
-            AssetDownloader.Phase.DONE, AssetDownloader.Phase.ERROR -> {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                if (!AssetDownloader.isRunning) refresh()
-            }
-            AssetDownloader.Phase.IDLE -> Unit
+    override fun onStateChanged(state: AssetDownloader.State) {
+        downloadState = state
+        if (state.phase == AssetDownloader.Phase.DONE || state.phase == AssetDownloader.Phase.ERROR) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            refreshState()
         }
     }
 
-    override fun onStateChanged(state: AssetDownloader.State) = render(state)
+    private fun refreshState() {
+        hasPermission = Storage.hasPermission(this)
+        if (hasPermission) {
+            availablePages = Storage.availableCount()
+            assetsComplete = availablePages == QuranData.TOTAL_PAGES
+        } else {
+            availablePages = 0
+            assetsComplete = false
+        }
+        downloadState = AssetDownloader.state
+        lastReadPage = prefs.lastPage
+        bookmarks = prefs.bookmarks()
+        nightMode = prefs.nightMode
+    }
+
+    private fun startAssetDownload() {
+        if (!hasPermission) {
+            requestStoragePermission()
+            return
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        AssetDownloader.start(BuildConfig.ASSETS_URL)
+        downloadState = AssetDownloader.state
+    }
+
+    private fun openReaderPage(page: Int) {
+        if (!hasPermission) {
+            Toast.makeText(this, "Izinkan akses penyimpanan terlebih dahulu", Toast.LENGTH_SHORT).show()
+            requestStoragePermission()
+            return
+        }
+        if (!Storage.pageFile(page).exists()) {
+            if (!AssetDownloader.isRunning) {
+                Toast.makeText(this, "Mengunduh halaman mushaf terlebih dahulu…", Toast.LENGTH_SHORT).show()
+                startAssetDownload()
+            } else {
+                Toast.makeText(this, "Sedang mengunduh halaman mushaf, mohon tunggu…", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        prefs.lastPage = page
+        lastReadPage = page
+        startActivity(Intent(this, ReaderActivity::class.java).putExtra(ReaderActivity.EXTRA_PAGE, page))
+    }
 
     private fun requestStoragePermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 startActivity(
-                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
+                    Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
                 )
             } catch (_: Exception) {
                 startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
@@ -153,9 +237,1035 @@ class MainActivity : Activity(), AssetDownloader.Listener {
             requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 1)
         }
     }
+}
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        refresh()
+// ============================================================================
+// 3. UI HIERARCHY & COMPONENT SPECIFICATIONS
+// ============================================================================
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun QuranMainScreen(
+    hasPermission: Boolean = true,
+    assetsComplete: Boolean = true,
+    availablePages: Int = QuranData.TOTAL_PAGES,
+    downloadState: AssetDownloader.State = AssetDownloader.State(),
+    lastReadPage: Int = 1,
+    bookmarks: List<Int> = emptyList(),
+    nightMode: Boolean = false,
+    onRequestPermission: () -> Unit = {},
+    onStartDownload: () -> Unit = {},
+    onCancelDownload: () -> Unit = {},
+    onOpenPage: (Int) -> Unit = {},
+    onToggleNightMode: () -> Unit = {},
+    onRemoveBookmark: (Int) -> Unit = {}
+) {
+    val tabs = listOf("SURAT", "JUZ'", "PENANDA")
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabs.size })
+    val scope = rememberCoroutineScope()
+
+    var isSearching by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showGoToPageDialog by remember { mutableStateOf(false) }
+    var showAssetInfoDialog by remember { mutableStateOf(false) }
+
+    Scaffold(
+        containerColor = QuranColors.SurfacePrimary,
+        topBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(QuranColors.SurfacePrimary)
+            ) {
+                // A. Top App Bar
+                if (!isSearching) {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                text = "Quran",
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = QuranColors.TextPrimary
+                            )
+                        },
+                        actions = {
+                            // 1. Open Book icon - Last Read
+                            IconButton(onClick = { onOpenPage(lastReadPage) }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MenuBook,
+                                    contentDescription = "Terakhir Dibaca (Hal. $lastReadPage)",
+                                    tint = QuranColors.IconTint
+                                )
+                            }
+                            // 2. Search icon - Search
+                            IconButton(onClick = { isSearching = true }) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = "Cari Surat / Halaman",
+                                    tint = QuranColors.IconTint
+                                )
+                            }
+                            // 3. Overflow icon - Menu
+                            Box {
+                                IconButton(onClick = { showOverflowMenu = true }) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = "Menu",
+                                        tint = QuranColors.IconTint
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showOverflowMenu,
+                                    onDismissRequest = { showOverflowMenu = false },
+                                    modifier = Modifier.background(QuranColors.SurfacePrimary)
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            val surah = QuranData.surahForPage(lastReadPage)
+                                            Text(
+                                                "Terakhir dibaca (Hal. $lastReadPage - ${surah.name})",
+                                                color = QuranColors.TextPrimary
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.MenuBook,
+                                                contentDescription = null,
+                                                tint = QuranColors.IconTint
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onOpenPage(lastReadPage)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Lompat ke halaman…", color = QuranColors.TextPrimary) },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.Numbers,
+                                                contentDescription = null,
+                                                tint = QuranColors.IconTint
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showGoToPageDialog = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (nightMode) "Mode baca: Malam (Aktif)" else "Mode baca: Terang",
+                                                color = QuranColors.TextPrimary
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.DarkMode,
+                                                contentDescription = null,
+                                                tint = QuranColors.IconTint
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onToggleNightMode()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "Unduh / Status Assets ($availablePages/604)",
+                                                color = QuranColors.TextPrimary
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.CloudDownload,
+                                                contentDescription = null,
+                                                tint = QuranColors.IconTint
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showAssetInfoDialog = true
+                                        }
+                                    )
+                                }
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = QuranColors.SurfacePrimary,
+                            scrolledContainerColor = QuranColors.SurfacePrimary,
+                            titleContentColor = QuranColors.TextPrimary,
+                            actionIconContentColor = QuranColors.IconTint
+                        )
+                    )
+                } else {
+                    // Search Bar Mode
+                    TopAppBar(
+                        navigationIcon = {
+                            IconButton(
+                                onClick = {
+                                    isSearching = false
+                                    searchQuery = ""
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Tutup pencarian",
+                                    tint = QuranColors.IconTint
+                                )
+                            }
+                        },
+                        title = {
+                            TextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = {
+                                    Text(
+                                        text = "Cari surat, arti, atau halaman (1-604)…",
+                                        fontSize = 15.sp,
+                                        color = QuranColors.TextSecondary
+                                    )
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        val pageNum = searchQuery.trim().toIntOrNull()
+                                        if (pageNum != null && pageNum in 1..QuranData.TOTAL_PAGES) {
+                                            onOpenPage(pageNum)
+                                        }
+                                    }
+                                ),
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent,
+                                    focusedTextColor = QuranColors.TextPrimary,
+                                    unfocusedTextColor = QuranColors.TextPrimary,
+                                    cursorColor = QuranColors.PrimaryAccent
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        },
+                        actions = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Hapus",
+                                        tint = QuranColors.IconTint
+                                    )
+                                }
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = QuranColors.SurfacePrimary
+                        )
+                    )
+                }
+
+                // B. Navigation Tab Bar
+                TabRow(
+                    selectedTabIndex = pagerState.currentPage,
+                    containerColor = QuranColors.SurfacePrimary,
+                    contentColor = QuranColors.PrimaryAccent,
+                    indicator = { tabPositions ->
+                        if (pagerState.currentPage in tabPositions.indices) {
+                            TabRowDefaults.SecondaryIndicator(
+                                modifier = Modifier.tabIndicatorOffset(tabPositions[pagerState.currentPage]),
+                                height = 2.5.dp,
+                                color = QuranColors.PrimaryAccent
+                            )
+                        }
+                    },
+                    divider = {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = QuranColors.DividerColor
+                        )
+                    }
+                ) {
+                    tabs.forEachIndexed { index, title ->
+                        val isSelected = pagerState.currentPage == index
+                        Tab(
+                            selected = isSelected,
+                            onClick = {
+                                scope.launch { pagerState.animateScrollToPage(index) }
+                            },
+                            text = {
+                                Text(
+                                    text = title,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isSelected) {
+                                        QuranColors.PrimaryAccent
+                                    } else {
+                                        QuranColors.InactiveTabText
+                                    }
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(QuranColors.SurfacePrimary)
+        ) {
+            // Banner Izin / Download Assets (muncul otomatis jika 604 halaman belum lengkap)
+            AnimatedVisibility(visible = !hasPermission || !assetsComplete) {
+                AssetSetupBanner(
+                    hasPermission = hasPermission,
+                    availablePages = availablePages,
+                    downloadState = downloadState,
+                    onRequestPermission = onRequestPermission,
+                    onStartDownload = onStartDownload,
+                    onCancelDownload = onCancelDownload
+                )
+            }
+
+            // C. Scrollable Content inside HorizontalPager for SURAT / JUZ' / PENANDA
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { tabPage ->
+                when (tabPage) {
+                    0 -> SuratTabList(
+                        searchQuery = searchQuery,
+                        onOpenPage = onOpenPage
+                    )
+                    1 -> JuzTabList(
+                        searchQuery = searchQuery,
+                        onOpenPage = onOpenPage
+                    )
+                    2 -> PenandaTabList(
+                        lastReadPage = lastReadPage,
+                        bookmarks = bookmarks,
+                        onOpenPage = onOpenPage,
+                        onRemoveBookmark = onRemoveBookmark
+                    )
+                }
+            }
+        }
+    }
+
+    if (showGoToPageDialog) {
+        GoToPageDialog(
+            initialPage = lastReadPage,
+            onDismiss = { showGoToPageDialog = false },
+            onConfirm = { page ->
+                showGoToPageDialog = false
+                onOpenPage(page)
+            }
+        )
+    }
+
+    if (showAssetInfoDialog) {
+        AssetStatusDialog(
+            hasPermission = hasPermission,
+            availablePages = availablePages,
+            downloadState = downloadState,
+            onDismiss = { showAssetInfoDialog = false },
+            onRequestPermission = {
+                showAssetInfoDialog = false
+                onRequestPermission()
+            },
+            onStartDownload = {
+                showAssetInfoDialog = false
+                onStartDownload()
+            }
+        )
+    }
+}
+
+// ============================================================================
+// TAB 0: "SURAT" (Interleaved JuzHeader & SurahItem)
+// ============================================================================
+@Composable
+private fun SuratTabList(
+    searchQuery: String,
+    onOpenPage: (Int) -> Unit
+) {
+    val q = searchQuery.trim().lowercase()
+    val filteredItems = remember(q) {
+        if (q.isEmpty()) {
+            QuranData.INTERLEAVED_SURAH_AND_JUZ
+        } else {
+            val numberQuery = q.toIntOrNull()
+            buildList {
+                // Jika user mengetik angka halaman 1..604, tampilkan pintasan langsung ke halaman tsb
+                if (numberQuery != null && numberQuery in 1..QuranData.TOTAL_PAGES) {
+                    val s = QuranData.surahForPage(numberQuery)
+                    add(
+                        QuranListItem.JuzHeader(
+                            juzNumber = QuranData.juzForPage(numberQuery),
+                            title = "Buka Halaman $numberQuery (Surat ${s.name} • Juz' ${QuranData.juzForPage(numberQuery)})",
+                            page = numberQuery
+                        )
+                    )
+                }
+                QuranData.SURAHS.filter { surah ->
+                    surah.number.toString() == q ||
+                        surah.name.lowercase().contains(q) ||
+                        surah.translation.lowercase().contains(q) ||
+                        surah.page.toString() == q
+                }.forEach { add(it) }
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(QuranColors.SurfacePrimary)
+    ) {
+        items(
+            items = filteredItems,
+            key = { item ->
+                when (item) {
+                    is QuranListItem.JuzHeader -> "juz_${item.juzNumber}_${item.page}_${item.title}"
+                    is QuranListItem.SurahItem -> "surah_${item.number}"
+                }
+            }
+        ) { item ->
+            when (item) {
+                is QuranListItem.JuzHeader -> JuzHeaderRow(
+                    item = item,
+                    onClick = { onOpenPage(item.page) }
+                )
+                is QuranListItem.SurahItem -> SurahItemRow(
+                    item = item,
+                    onClick = { onOpenPage(item.page) }
+                )
+            }
+        }
+    }
+}
+
+// ============================================================================
+// TAB 1: "JUZ'" (30 Juz beserta daftar surat di setiap Juz)
+// ============================================================================
+@Composable
+private fun JuzTabList(
+    searchQuery: String,
+    onOpenPage: (Int) -> Unit
+) {
+    val q = searchQuery.trim().lowercase()
+    val juzItems = remember(q) {
+        if (q.isEmpty()) {
+            QuranData.JUZ_HEADERS
+        } else {
+            QuranData.JUZ_HEADERS.filter {
+                it.title.lowercase().contains(q) ||
+                    it.juzNumber.toString() == q ||
+                    it.page.toString() == q
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(QuranColors.SurfacePrimary)
+    ) {
+        items(
+            items = juzItems,
+            key = { "juz_only_${it.juzNumber}" }
+        ) { juz ->
+            val startSurah = QuranData.surahForPage(juz.page)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(QuranColors.SurfacePrimary)
+                    .clickable { onOpenPage(juz.page) }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = juz.juzNumber.toString(),
+                        modifier = Modifier.width(40.dp),
+                        fontSize = 18.sp,
+                        color = QuranColors.TextPrimary,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = juz.title,
+                            fontSize = 16.sp,
+                            color = QuranColors.TextPrimary
+                        )
+                        Text(
+                            text = "Mulai di Surat ${startSurah.name} (${startSurah.translation})",
+                            modifier = Modifier.padding(top = 2.dp),
+                            fontSize = 13.sp,
+                            color = QuranColors.TextSecondary
+                        )
+                    }
+
+                    Text(
+                        text = juz.page.toString(),
+                        fontSize = 14.sp,
+                        color = QuranColors.TextSecondary,
+                        textAlign = TextAlign.End
+                    )
+                }
+
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = QuranColors.DividerColor
+                )
+            }
+        }
+    }
+}
+
+// ============================================================================
+// TAB 2: "PENANDA" (Terakhir Dibaca & Daftar Bookmark)
+// ============================================================================
+@Composable
+private fun PenandaTabList(
+    lastReadPage: Int,
+    bookmarks: List<Int>,
+    onOpenPage: (Int) -> Unit,
+    onRemoveBookmark: (Int) -> Unit
+) {
+    val lastReadSurah = QuranData.surahForPage(lastReadPage)
+    val lastReadJuz = QuranData.juzForPage(lastReadPage)
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(QuranColors.SurfacePrimary)
+    ) {
+        item(key = "header_last_read") {
+            JuzHeaderRow(
+                item = QuranListItem.JuzHeader(0, "Terakhir Dibaca", lastReadPage),
+                onClick = { onOpenPage(lastReadPage) }
+            )
+        }
+
+        item(key = "item_last_read") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(QuranColors.SurfacePrimary)
+                    .clickable { onOpenPage(lastReadPage) }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier.width(40.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MenuBook,
+                            contentDescription = null,
+                            tint = QuranColors.PrimaryAccent
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Surat ${lastReadSurah.name} (${lastReadSurah.translation})",
+                            fontSize = 16.sp,
+                            color = QuranColors.TextPrimary
+                        )
+                        Text(
+                            text = "Halaman $lastReadPage • Juz' $lastReadJuz",
+                            modifier = Modifier.padding(top = 2.dp),
+                            fontSize = 13.sp,
+                            color = QuranColors.TextSecondary
+                        )
+                    }
+                    Text(
+                        text = lastReadPage.toString(),
+                        fontSize = 14.sp,
+                        color = QuranColors.TextSecondary
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = QuranColors.DividerColor)
+            }
+        }
+
+        item(key = "header_bookmarks") {
+            JuzHeaderRow(
+                item = QuranListItem.JuzHeader(0, "Penanda Halaman (${bookmarks.size})", bookmarks.size),
+                showPageNumber = false
+            )
+        }
+
+        if (bookmarks.isEmpty()) {
+            item(key = "empty_bookmarks") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.BookmarkBorder,
+                        contentDescription = null,
+                        tint = QuranColors.InactiveTabText,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Belum ada penanda halaman",
+                        fontSize = 15.sp,
+                        color = QuranColors.TextPrimary
+                    )
+                    Text(
+                        text = "Ketuk ikon penanda di pojok kanan atas saat membaca mushaf untuk menyimpan halaman.",
+                        fontSize = 13.sp,
+                        color = QuranColors.TextSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            }
+        } else {
+            items(
+                items = bookmarks,
+                key = { "bm_$it" }
+            ) { page ->
+                val surah = QuranData.surahForPage(page)
+                val juz = QuranData.juzForPage(page)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(QuranColors.SurfacePrimary)
+                        .clickable { onOpenPage(page) }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier.width(40.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Bookmark,
+                                contentDescription = null,
+                                tint = QuranColors.PrimaryAccent
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Surat ${surah.name} (${surah.translation})",
+                                fontSize = 16.sp,
+                                color = QuranColors.TextPrimary
+                            )
+                            Text(
+                                text = "Halaman $page • Juz' $juz",
+                                modifier = Modifier.padding(top = 2.dp),
+                                fontSize = 13.sp,
+                                color = QuranColors.TextSecondary
+                            )
+                        }
+                        Text(
+                            text = page.toString(),
+                            fontSize = 14.sp,
+                            color = QuranColors.TextSecondary,
+                            modifier = Modifier.padding(end = 4.dp)
+                        )
+                        IconButton(onClick = { onRemoveBookmark(page) }) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Hapus penanda",
+                                tint = QuranColors.TextSecondary
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = QuranColors.DividerColor)
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// ITEM LAYOUTS (Exact Specification)
+// ============================================================================
+@Composable
+fun JuzHeaderRow(
+    item: QuranListItem.JuzHeader,
+    showPageNumber: Boolean = true,
+    onClick: (() -> Unit)? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(38.dp)
+            .background(QuranColors.SectionHeader)
+            .let { mod -> if (onClick != null) mod.clickable(onClick = onClick) else mod }
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = item.title,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = QuranColors.TextPrimary
+        )
+        if (showPageNumber) {
+            Text(
+                text = item.page.toString(),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = QuranColors.TextPrimary
+            )
+        }
+    }
+}
+
+@Composable
+fun SurahItemRow(
+    item: QuranListItem.SurahItem,
+    onClick: () -> Unit = {}
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(QuranColors.SurfacePrimary)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Column 1 (Surah Number): Fixed width 40.dp, 18.sp, #212121, Center
+            Text(
+                text = item.number.toString(),
+                modifier = Modifier.width(40.dp),
+                fontSize = 18.sp,
+                color = QuranColors.TextPrimary,
+                textAlign = TextAlign.Center
+            )
+
+            // Spacing: 12.dp
+            Spacer(modifier = Modifier.width(12.dp))
+
+            // Column 2 (Surah Details): weight(1f)
+            Column(
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = "Surat ${item.name} (${item.translation})",
+                    fontSize = 16.sp,
+                    color = QuranColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${item.type} - ${item.ayahCount} ayat",
+                    modifier = Modifier.padding(top = 2.dp),
+                    fontSize = 13.sp,
+                    color = QuranColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // Column 3 (Page Number): 14.sp, #757575, End
+            Text(
+                text = item.page.toString(),
+                fontSize = 14.sp,
+                color = QuranColors.TextSecondary,
+                textAlign = TextAlign.End
+            )
+        }
+
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = QuranColors.DividerColor
+        )
+    }
+}
+
+// ============================================================================
+// ASSET DOWNLOAD BANNER & DIALOGS
+// ============================================================================
+@Composable
+private fun AssetSetupBanner(
+    hasPermission: Boolean,
+    availablePages: Int,
+    downloadState: AssetDownloader.State,
+    onRequestPermission: () -> Unit,
+    onStartDownload: () -> Unit,
+    onCancelDownload: () -> Unit
+) {
+    Surface(
+        color = Color(0xFFE3F2FD),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            if (!hasPermission) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Outlined.Folder,
+                        contentDescription = null,
+                        tint = QuranColors.PrimaryAccent
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Izin Penyimpanan (/sdcard/FihaQuran)",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = QuranColors.TextPrimary
+                        )
+                        Text(
+                            text = "Diperlukan agar 604 halaman mushaf tersimpan permanen di memori internal.",
+                            fontSize = 12.sp,
+                            color = QuranColors.TextSecondary
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = onRequestPermission,
+                        colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text("Izinkan", fontSize = 13.sp)
+                    }
+                }
+            } else {
+                val isRunning = downloadState.phase == AssetDownloader.Phase.DOWNLOADING ||
+                    downloadState.phase == AssetDownloader.Phase.EXTRACTING
+
+                if (isRunning) {
+                    val statusText = if (downloadState.phase == AssetDownloader.Phase.DOWNLOADING) {
+                        if (downloadState.done == 0L) "Menghubungkan ke GitHub Release…"
+                        else "Mengunduh Mushaf: ${formatMb(downloadState.done)}" +
+                            if (downloadState.total > 0) " / ${formatMb(downloadState.total)}" else ""
+                    } else {
+                        "Mengekstrak halaman: ${downloadState.done} / ${downloadState.total}"
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = statusText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = QuranColors.TextPrimary
+                        )
+                        TextButton(onClick = onCancelDownload) {
+                            Text("Batal", fontSize = 12.sp, color = QuranColors.PrimaryAccent)
+                        }
+                    }
+
+                    if (downloadState.total > 0) {
+                        LinearProgressIndicator(
+                            progress = { (downloadState.done.toFloat() / downloadState.total.toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = QuranColors.PrimaryAccent
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = QuranColors.PrimaryAccent
+                        )
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Outlined.CloudDownload,
+                            contentDescription = null,
+                            tint = QuranColors.PrimaryAccent
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Unduh Halaman Mushaf ($availablePages / 604)",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = QuranColors.TextPrimary
+                            )
+                            val subtitle = if (downloadState.phase == AssetDownloader.Phase.ERROR) {
+                                "Gagal: ${downloadState.message}"
+                            } else {
+                                "Unduh 604 halaman (~58 MB) ke /sdcard/FihaQuran/pages"
+                            }
+                            Text(
+                                text = subtitle,
+                                fontSize = 12.sp,
+                                color = if (downloadState.phase == AssetDownloader.Phase.ERROR) Color(0xFFD32F2F) else QuranColors.TextSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = onStartDownload,
+                            colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text("Unduh", fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalDivider(thickness = 1.dp, color = QuranColors.DividerColor)
+}
+
+@Composable
+private fun GoToPageDialog(
+    initialPage: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit
+) {
+    var text by remember { mutableStateOf(initialPage.toString()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = QuranColors.SurfacePrimary,
+        title = {
+            Text("Lompat ke Halaman", fontSize = 18.sp, color = QuranColors.TextPrimary)
+        },
+        text = {
+            Column {
+                Text(
+                    text = "Masukkan nomor halaman mushaf (1 – ${QuranData.TOTAL_PAGES}):",
+                    fontSize = 14.sp,
+                    color = QuranColors.TextSecondary
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.filter { ch -> ch.isDigit() } },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            val p = text.toIntOrNull()
+                            if (p != null && p in 1..QuranData.TOTAL_PAGES) onConfirm(p)
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val p = text.toIntOrNull()
+                    if (p != null && p in 1..QuranData.TOTAL_PAGES) onConfirm(p)
+                }
+            ) {
+                Text("BUKA", color = QuranColors.PrimaryAccent)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("BATAL", color = QuranColors.TextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun AssetStatusDialog(
+    hasPermission: Boolean,
+    availablePages: Int,
+    downloadState: AssetDownloader.State,
+    onDismiss: () -> Unit,
+    onRequestPermission: () -> Unit,
+    onStartDownload: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = QuranColors.SurfacePrimary,
+        title = {
+            Text("Status Assets Mushaf", fontSize = 18.sp, color = QuranColors.TextPrimary)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Lokasi penyimpanan:\n${Storage.pagesDir.absolutePath}",
+                    fontSize = 13.sp,
+                    color = QuranColors.TextSecondary
+                )
+                Text(
+                    text = "Halaman tersedia: $availablePages / ${QuranData.TOTAL_PAGES}",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = QuranColors.TextPrimary
+                )
+                Text(
+                    text = "Sumber unduhan:\n${BuildConfig.ASSETS_URL}",
+                    fontSize = 12.sp,
+                    color = QuranColors.TextSecondary
+                )
+            }
+        },
+        confirmButton = {
+            if (!hasPermission) {
+                TextButton(onClick = onRequestPermission) {
+                    Text("BERIKAN IZIN", color = QuranColors.PrimaryAccent)
+                }
+            } else if (availablePages < QuranData.TOTAL_PAGES &&
+                downloadState.phase != AssetDownloader.Phase.DOWNLOADING &&
+                downloadState.phase != AssetDownloader.Phase.EXTRACTING
+            ) {
+                TextButton(onClick = onStartDownload) {
+                    Text("UNDUH SEKARANG", color = QuranColors.PrimaryAccent)
+                }
+            } else {
+                TextButton(onClick = onDismiss) {
+                    Text("TUTUP", color = QuranColors.PrimaryAccent)
+                }
+            }
+        },
+        dismissButton = {
+            if (availablePages < QuranData.TOTAL_PAGES) {
+                OutlinedButton(onClick = onDismiss) {
+                    Text("Tutup", color = QuranColors.TextSecondary)
+                }
+            }
+        }
+    )
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFFFFFFFF)
+@Composable
+fun QuranMainScreenPreview() {
+    MaterialTheme {
+        QuranMainScreen()
     }
 }
