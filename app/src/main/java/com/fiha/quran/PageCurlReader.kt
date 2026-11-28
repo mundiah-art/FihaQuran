@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,18 +70,21 @@ private val BacksideNightFilter = ColorMatrixColorFilter(
 )
 
 /**
- * Engine Interactive Paper Page Curl bebas jitter:
- * - Lookup bitmap sinkron dari LruCache (`getCachedBitmap`) sehingga saat pergantian halaman selesai,
- *   bitmap halaman baru langsung tersedia di frame yang sama tanpa pernah menjadi `null` (0-frame flicker/jitter).
- * - Koordinat gambar dibulatkan ke integer (`Rect`) agar anti-aliasing teks mushaf tidak bergetar sub-pixel.
- * - Menampilkan nomor halaman angka Arab (١٢٣٤٥٦٧٨٩٠) di bawah tengah mushaf:
- *   1. Nomor halaman keseluruhan (١ - ٦٠٤)
- *   2. Nomor halaman per Juz (١ - ٢٠)
+ * Engine Interactive Paper Page Curl bebas jitter + Stabilo Kuas Organik:
+ * - Mendukung mode Baca (membalik kertas 3D & pinch-to-zoom)
+ * - Mendukung mode Stabilo Kuas (`isHighlightMode = true`): sekali sapu jari langsung membentuk
+ *   coretan kuas organik yang dipermudah mengikuti baris ayat, atau mode Hapus (`isEraserMode = true`).
+ * - Coretan stabilo digambar menyatu dengan lembar halaman sehingga ikut melengkung 3D saat kertas dibalik!
  */
 @Composable
 fun InteractivePageCurlReader(
     currentPage: Int,
     nightMode: Boolean,
+    isHighlightMode: Boolean,
+    isEraserMode: Boolean,
+    selectedBrushColor: HighlightManager.BrushColor,
+    highlightVersion: Int,
+    onHighlightsModified: () -> Unit,
     getCachedBitmap: (Int) -> Bitmap?,
     loadPageBitmap: suspend (Int) -> Bitmap?,
     onPageChanged: (Int) -> Unit,
@@ -90,10 +94,8 @@ fun InteractivePageCurlReader(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current.density
 
-    // Bump version whenever an async bitmap finishes loading so Canvas redraws immediately
     var cacheVersion by remember { mutableIntStateOf(0) }
 
-    // Synchronous lookup first -> zero frame delay when flipping to an already-preloaded neighbor page!
     val currBitmap = remember(currentPage, cacheVersion) { getCachedBitmap(currentPage) }
     val nextBitmap = remember(currentPage, cacheVersion) {
         if (currentPage < QuranData.TOTAL_PAGES) getCachedBitmap(currentPage + 1) else null
@@ -102,7 +104,21 @@ fun InteractivePageCurlReader(
         if (currentPage > 1) getCachedBitmap(currentPage - 1) else null
     }
 
-    // Async preload current, next, prev, and 2 pages ahead
+    // Ambil daftar coretan stabilo untuk halaman saat ini & halaman tetangga
+    val currStrokes = remember(currentPage, highlightVersion) {
+        HighlightManager.getStrokes(currentPage)
+    }
+    val nextStrokes = remember(currentPage, highlightVersion) {
+        if (currentPage < QuranData.TOTAL_PAGES) HighlightManager.getStrokes(currentPage + 1) else emptyList()
+    }
+    val prevStrokes = remember(currentPage, highlightVersion) {
+        if (currentPage > 1) HighlightManager.getStrokes(currentPage - 1) else emptyList()
+    }
+
+    // Live preview titik sapuan jari saat pengguna sedang menarik kuas stabilo
+    val activeBrushRawPoints = remember { mutableStateListOf<Pair<Float, Float>>() }
+    var livePreviewStroke by remember { mutableStateOf<HighlightManager.BrushStroke?>(null) }
+
     LaunchedEffect(currentPage) {
         for (p in intArrayOf(currentPage, currentPage + 1, currentPage - 1, currentPage + 2)) {
             if (p in 1..QuranData.TOTAL_PAGES && getCachedBitmap(p) == null) {
@@ -115,11 +131,9 @@ fun InteractivePageCurlReader(
         }
     }
 
-    // Pinch-to-zoom state when not curling
     var zoomScale by remember(currentPage) { mutableFloatStateOf(1f) }
     var zoomOffset by remember(currentPage) { mutableStateOf(Offset.Zero) }
 
-    // Page curl interaction states
     var curlDirection by remember { mutableIntStateOf(0) }
     var originCorner by remember { mutableStateOf(Offset.Zero) }
     var touchPoint by remember { mutableStateOf(Offset.Zero) }
@@ -132,6 +146,7 @@ fun InteractivePageCurlReader(
         val h = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
         val pagePaint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
+        val highlightPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
         val backsideBitmapPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
         val backsidePaperPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
         val shadowPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
@@ -154,12 +169,6 @@ fun InteractivePageCurlReader(
                 typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
             }
         }
-        val footerSubTextPaint = remember {
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textAlign = Paint.Align.CENTER
-                typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-            }
-        }
         val dstRect = remember { Rect() }
         val pillRect = remember { RectF() }
         val reflectMatrix = remember { Matrix() }
@@ -168,15 +177,137 @@ fun InteractivePageCurlReader(
         val clipUnderPath = remember { Path() }
         val clipBacksidePath = remember { Path() }
 
+        // Helper untuk menghitung Rect gambar halaman saat ini (memperhitungkan zoom/pan)
+        fun computePageRect(): Rect {
+            val bmp = currBitmap
+            val bw = (bmp?.width ?: 1024).toFloat().coerceAtLeast(1f)
+            val bh = (bmp?.height ?: 1656).toFloat().coerceAtLeast(1f)
+            val footerReserve = 34f * density
+            val availH = (h - footerReserve).coerceAtLeast(1f)
+            val scale = min(w / bw, availH / bh)
+            val dw = (bw * scale).roundToInt()
+            val dh = (bh * scale).roundToInt()
+            val left = ((w - dw) * 0.5f).roundToInt()
+            val top = ((availH - dh) * 0.5f).roundToInt()
+            return Rect(left, top, left + dw, top + dh)
+        }
+
+        fun screenToNormalizedPage(pos: Offset): Pair<Float, Float>? {
+            // Undo zoom/pan transform first
+            val unzoomedX = if (zoomScale > 1.01f) {
+                (pos.x - (w / 2f + zoomOffset.x)) / zoomScale + w / 2f
+            } else {
+                pos.x
+            }
+            val unzoomedY = if (zoomScale > 1.01f) {
+                (pos.y - (h / 2f + zoomOffset.y)) / zoomScale + h / 2f
+            } else {
+                pos.y
+            }
+            val r = computePageRect()
+            if (r.width() <= 1 || r.height() <= 1) return null
+            val nx = ((unzoomedX - r.left) / r.width().toFloat()).coerceIn(0.01f, 0.99f)
+            val ny = ((unzoomedY - r.top) / r.height().toFloat()).coerceIn(0.01f, 0.99f)
+            return nx to ny
+        }
+
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(currentPage, w, h) {
+                .pointerInput(currentPage, w, h, isHighlightMode, isEraserMode, selectedBrushColor) {
                     val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         if (isAnimatingRelease) return@awaitEachGesture
 
+                        // ====================================================
+                        // MODE 1: STABILO KUAS ORGANIK / PENGHAPUS
+                        // ====================================================
+                        if (isHighlightMode) {
+                            activeBrushRawPoints.clear()
+                            livePreviewStroke = null
+                            val startNorm = screenToNormalizedPage(down.position)
+                            if (startNorm != null) {
+                                if (isEraserMode) {
+                                    if (HighlightManager.eraseStrokeAt(currentPage, startNorm.first, startNorm.second)) {
+                                        onHighlightsModified()
+                                    }
+                                } else {
+                                    activeBrushRawPoints.add(startNorm)
+                                    livePreviewStroke = HighlightManager.buildGuidedOrganicStroke(
+                                        activeBrushRawPoints,
+                                        selectedBrushColor.id
+                                    )
+                                }
+                            }
+                            down.consume()
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) break
+
+                                // Jika pengguna menggunakan 2 jari di dalam mode stabilo, tetap izinkan pinch-to-zoom!
+                                if (pressed.size >= 2) {
+                                    activeBrushRawPoints.clear()
+                                    livePreviewStroke = null
+                                    val p1 = pressed[0].position
+                                    val p2 = pressed[1].position
+                                    val prevP1 = pressed[0].previousPosition
+                                    val prevP2 = pressed[1].previousPosition
+                                    val prevDist = (prevP1 - prevP2).getDistance()
+                                    val currDist = (p1 - p2).getDistance()
+                                    if (prevDist > 10f) {
+                                        val zoomFactor = currDist / prevDist
+                                        val newScale = (zoomScale * zoomFactor).coerceIn(1f, 3.5f)
+                                        val pan = ((p1 + p2) * 0.5f) - ((prevP1 + prevP2) * 0.5f)
+                                        zoomScale = newScale
+                                        zoomOffset = if (newScale > 1.02f) zoomOffset + pan else Offset.Zero
+                                    }
+                                    pressed.forEach { it.consume() }
+                                    continue
+                                }
+
+                                val change = pressed.first()
+                                val norm = screenToNormalizedPage(change.position)
+                                if (norm != null) {
+                                    if (isEraserMode) {
+                                        if (HighlightManager.eraseStrokeAt(currentPage, norm.first, norm.second)) {
+                                            onHighlightsModified()
+                                        }
+                                    } else {
+                                        activeBrushRawPoints.add(norm)
+                                        livePreviewStroke = HighlightManager.buildGuidedOrganicStroke(
+                                            activeBrushRawPoints,
+                                            selectedBrushColor.id
+                                        )
+                                    }
+                                }
+                                change.consume()
+                            }
+
+                            // Jari dilepas -> simpan coretan kuas organik permanen
+                            if (!isEraserMode && activeBrushRawPoints.isNotEmpty()) {
+                                val finalStroke = HighlightManager.buildGuidedOrganicStroke(
+                                    activeBrushRawPoints.toList(),
+                                    selectedBrushColor.id
+                                )
+                                activeBrushRawPoints.clear()
+                                livePreviewStroke = null
+                                if (finalStroke != null) {
+                                    HighlightManager.addStroke(currentPage, finalStroke)
+                                    onHighlightsModified()
+                                }
+                            } else {
+                                activeBrushRawPoints.clear()
+                                livePreviewStroke = null
+                            }
+                            return@awaitEachGesture
+                        }
+
+                        // ====================================================
+                        // MODE 2: BACA MUSHAF & INTERACTIVE 3D PAGE CURL
+                        // ====================================================
                         val downPos = down.position
                         var totalDx = 0f
                         var totalDy = 0f
@@ -295,8 +426,6 @@ fun InteractivePageCurlReader(
                                 startPt.x < w * 0.66f || vx < -380f
                             }
 
-                            // Target point places the fold line completely past the screen edge
-                            // so when the animation finishes, the new page is already 100% visible in the exact same position!
                             val targetPt = if (completeFlip) {
                                 if (dir == +1) {
                                     Offset(w * 2.02f, originCorner.y)
@@ -332,7 +461,6 @@ fun InteractivePageCurlReader(
                                 } else {
                                     currentPage
                                 }
-                                // Update page FIRST while currBitmap is synchronously cached, then clear curlDirection
                                 if (targetPage != currentPage) {
                                     onPageChanged(targetPage)
                                 }
@@ -348,6 +476,12 @@ fun InteractivePageCurlReader(
             canvas.drawColor(bgCol)
             pagePaint.colorFilter = if (nightMode) InvertAndroidFilter else null
 
+            val combinedCurrStrokes = if (livePreviewStroke != null) {
+                currStrokes + livePreviewStroke!!
+            } else {
+                currStrokes
+            }
+
             // Case 1: Idle (no active curl)
             if (curlDirection == 0) {
                 canvas.save()
@@ -359,6 +493,7 @@ fun InteractivePageCurlReader(
                 drawPageWithArabicFooter(
                     canvas = canvas,
                     bmp = currBitmap,
+                    strokes = combinedCurrStrokes,
                     pageNumber = currentPage,
                     w = w,
                     h = h,
@@ -366,10 +501,10 @@ fun InteractivePageCurlReader(
                     dstRect = dstRect,
                     pillRect = pillRect,
                     pagePaint = pagePaint,
+                    highlightPaint = highlightPaint,
                     pillPaint = footerPillPaint,
                     borderPaint = footerBorderPaint,
                     mainTextPaint = footerMainTextPaint,
-                    subTextPaint = footerSubTextPaint,
                     nightMode = nightMode,
                     drawFooter = true
                 )
@@ -385,6 +520,7 @@ fun InteractivePageCurlReader(
                 (currentPage - 1).coerceAtLeast(1)
             }
             val underBmp = if (curlDirection == +1) nextBitmap else prevBitmap
+            val underStrokes = if (curlDirection == +1) nextStrokes else prevStrokes
 
             val ox = originCorner.x
             val oy = originCorner.y
@@ -398,6 +534,7 @@ fun InteractivePageCurlReader(
                 drawPageWithArabicFooter(
                     canvas = canvas,
                     bmp = topBmp,
+                    strokes = combinedCurrStrokes,
                     pageNumber = currentPage,
                     w = w,
                     h = h,
@@ -405,10 +542,10 @@ fun InteractivePageCurlReader(
                     dstRect = dstRect,
                     pillRect = pillRect,
                     pagePaint = pagePaint,
+                    highlightPaint = highlightPaint,
                     pillPaint = footerPillPaint,
                     borderPaint = footerBorderPaint,
                     mainTextPaint = footerMainTextPaint,
-                    subTextPaint = footerSubTextPaint,
                     nightMode = nightMode,
                     drawFooter = true
                 )
@@ -424,6 +561,7 @@ fun InteractivePageCurlReader(
             drawPageWithArabicFooter(
                 canvas = canvas,
                 bmp = topBmp,
+                strokes = combinedCurrStrokes,
                 pageNumber = currentPage,
                 w = w,
                 h = h,
@@ -431,24 +569,24 @@ fun InteractivePageCurlReader(
                 dstRect = dstRect,
                 pillRect = pillRect,
                 pagePaint = pagePaint,
+                highlightPaint = highlightPaint,
                 pillPaint = footerPillPaint,
                 borderPaint = footerBorderPaint,
                 mainTextPaint = footerMainTextPaint,
-                subTextPaint = footerSubTextPaint,
                 nightMode = nightMode,
                 drawFooter = true
             )
 
-            // Build polygon of the lifted half-plane (d(P) >= 0)
             buildHalfPlanePolygon(clipUnderPath, w, h, mx, my, ux, uy)
 
-            // 2. Inside the lifted region, draw the UNDERLYING page + cast shadow
+            // 2. Inside the lifted region, draw the UNDERLYING page + its highlights + cast shadow
             canvas.save()
             canvas.clipPath(clipUnderPath.asAndroidPath())
             canvas.drawColor(bgCol)
             drawPageWithArabicFooter(
                 canvas = canvas,
                 bmp = underBmp,
+                strokes = underStrokes,
                 pageNumber = underPage,
                 w = w,
                 h = h,
@@ -456,10 +594,10 @@ fun InteractivePageCurlReader(
                 dstRect = dstRect,
                 pillRect = pillRect,
                 pagePaint = pagePaint,
+                highlightPaint = highlightPaint,
                 pillPaint = footerPillPaint,
                 borderPaint = footerBorderPaint,
                 mainTextPaint = footerMainTextPaint,
-                subTextPaint = footerSubTextPaint,
                 nightMode = nightMode,
                 drawFooter = true
             )
@@ -479,7 +617,7 @@ fun InteractivePageCurlReader(
             canvas.drawRect(0f, 0f, w, h, shadowPaint)
             canvas.restore()
 
-            // 3. Draw the BACKSIDE of the curled sheet
+            // 3. Draw the BACKSIDE of the curled sheet (including faint bleed-through of highlights!)
             buildReflectedFlapPolygon(clipBacksidePath, w, h, mx, my, ux, uy)
 
             canvas.save()
@@ -514,6 +652,7 @@ fun InteractivePageCurlReader(
             drawPageWithArabicFooter(
                 canvas = canvas,
                 bmp = topBmp,
+                strokes = combinedCurrStrokes,
                 pageNumber = currentPage,
                 w = w,
                 h = h,
@@ -521,10 +660,10 @@ fun InteractivePageCurlReader(
                 dstRect = dstRect,
                 pillRect = pillRect,
                 pagePaint = backsideBitmapPaint,
+                highlightPaint = highlightPaint,
                 pillPaint = footerPillPaint,
                 borderPaint = footerBorderPaint,
                 mainTextPaint = footerMainTextPaint,
-                subTextPaint = footerSubTextPaint,
                 nightMode = nightMode,
                 drawFooter = false
             )
@@ -714,15 +853,10 @@ private fun clipPolygonHalfPlane(
     return result
 }
 
-/**
- * Menggambar halaman mushaf dengan koordinat integer (`Rect`) agar bebas getaran sub-pixel,
- * ditambah Nomor Halaman Angka Arab (١٢٣٤٥٦٧٨٩٠) di bawah tengah mushaf:
- * - Jenis 1: Nomor Halaman Keseluruhan (١ - ٦٠٤)
- * - Jenis 2: Nomor Halaman Per Juz (١ - ٢٠)
- */
 internal fun drawPageWithArabicFooter(
     canvas: android.graphics.Canvas,
     bmp: Bitmap?,
+    strokes: List<HighlightManager.BrushStroke>,
     pageNumber: Int,
     w: Float,
     h: Float,
@@ -730,17 +864,16 @@ internal fun drawPageWithArabicFooter(
     dstRect: Rect,
     pillRect: RectF,
     pagePaint: Paint,
+    highlightPaint: Paint,
     pillPaint: Paint,
     borderPaint: Paint,
     mainTextPaint: Paint,
-    subTextPaint: Paint,
     nightMode: Boolean,
     drawFooter: Boolean
 ) {
     if (bmp != null) {
         val bw = bmp.width.toFloat().coerceAtLeast(1f)
         val bh = bmp.height.toFloat().coerceAtLeast(1f)
-        // Reserve a clean bottom margin for the Arabic page number badge so it never overlaps Quran verses
         val footerReserve = 34f * density
         val availH = (h - footerReserve).coerceAtLeast(1f)
         val scale = min(w / bw, availH / bh)
@@ -750,6 +883,17 @@ internal fun drawPageWithArabicFooter(
         val top = ((availH - dh) * 0.5f).roundToInt()
         dstRect.set(left, top, left + dw, top + dh)
         canvas.drawBitmap(bmp, null, dstRect, pagePaint)
+
+        // Gambar seluruh coretan Stabilo Kuas Organik di atas halaman mushaf
+        if (strokes.isNotEmpty()) {
+            HighlightManager.drawPageHighlights(
+                canvas = canvas,
+                strokes = strokes,
+                pageDstRect = dstRect,
+                paint = highlightPaint,
+                nightMode = nightMode
+            )
+        }
     }
 
     if (drawFooter) {
@@ -758,8 +902,6 @@ internal fun drawPageWithArabicFooter(
         val juzPageArabic = pageInJuz.toArabicDigits()
         val juzNumArabic = juz.toArabicDigits()
 
-        // Teks di bawah tengah mushaf:
-        // Baris/Bagian utama: Halaman keseluruhan (misal ٤٢) & Halaman per juz (١ / ٢٠)
         val labelText = "$totalArabic   •   جُزْء $juzNumArabic  ( $juzPageArabic / ٢٠ )"
 
         mainTextPaint.textSize = 13.5f * density

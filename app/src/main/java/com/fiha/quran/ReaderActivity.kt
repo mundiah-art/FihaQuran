@@ -2,6 +2,8 @@ package com.fiha.quran
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Paint
+import android.graphics.Rect
 import android.os.Bundle
 import android.util.LruCache
 import android.view.WindowManager
@@ -13,30 +15,44 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.AutoFixNormal
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Swipe
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,6 +61,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -52,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -60,15 +78,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -79,14 +100,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
  * Layar baca Mushaf 604 halaman:
- * - Mendukung mode Interactive 3D Paper Page Curl bebas jitter & mode Geser Standar (HorizontalPager RTL)
- * - Menampilkan nomor halaman Arab (١٢٣٤٥٦٧٨٩٠) di bawah tengah mushaf:
- *   1. Nomor halaman keseluruhan (١ - ٦٠٤)
- *   2. Nomor halaman per Juz (١ - ٢٠)
+ * - Interactive 3D Paper Page Curl bebas jitter & mode Geser Standar (HorizontalPager RTL)
+ * - Stabilo Kuas Organik (Single-Stroke Guided Calligraphy Brush Highlighter) untuk menandai
+ *   kalimat ayat mirip (mutasyabihat) atau susah dengan sekali sapu tanpa perlu gesek berulang-ulang.
+ * - Nomor halaman Arab (١٢٣٤٥٦٧٨٩٠) di bawah tengah mushaf (keseluruhan & 1-20 per Juz).
  */
 class ReaderActivity : ComponentActivity() {
 
@@ -177,6 +199,12 @@ private fun ReaderScreen(
     var nightMode by remember { mutableStateOf(prefs.nightMode) }
     var isBookmarked by remember(currentPage) { mutableStateOf(prefs.isBookmarked(currentPage)) }
 
+    // States untuk Mode Stabilo Kuas Organik
+    var isHighlightMode by remember { mutableStateOf(false) }
+    var isEraserMode by remember { mutableStateOf(false) }
+    var selectedBrushColor by remember { mutableStateOf(HighlightManager.BrushColor.YELLOW) }
+    var highlightVersion by remember { mutableIntStateOf(0) }
+
     val pagerState = rememberPagerState(
         initialPage = initialPage - 1,
         pageCount = { QuranData.TOTAL_PAGES }
@@ -212,6 +240,11 @@ private fun ReaderScreen(
             InteractivePageCurlReader(
                 currentPage = currentPage,
                 nightMode = nightMode,
+                isHighlightMode = isHighlightMode,
+                isEraserMode = isEraserMode,
+                selectedBrushColor = selectedBrushColor,
+                highlightVersion = highlightVersion,
+                onHighlightsModified = { highlightVersion++ },
                 getCachedBitmap = getCachedBitmap,
                 loadPageBitmap = loadPageBitmap,
                 onPageChanged = { newPage ->
@@ -226,6 +259,7 @@ private fun ReaderScreen(
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                 HorizontalPager(
                     state = pagerState,
+                    userScrollEnabled = !isHighlightMode,
                     beyondViewportPageCount = 1,
                     modifier = Modifier.fillMaxSize()
                 ) { pageIndex ->
@@ -233,6 +267,11 @@ private fun ReaderScreen(
                     MushafPageView(
                         pageNumber = pageNumber,
                         nightMode = nightMode,
+                        isHighlightMode = isHighlightMode,
+                        isEraserMode = isEraserMode,
+                        selectedBrushColor = selectedBrushColor,
+                        highlightVersion = highlightVersion,
+                        onHighlightsModified = { highlightVersion++ },
                         getCachedBitmap = getCachedBitmap,
                         loadPageBitmap = loadPageBitmap,
                         onSingleTap = { showBars = !showBars }
@@ -243,101 +282,243 @@ private fun ReaderScreen(
 
         // Top Bar Overlay
         AnimatedVisibility(
-            visible = showBars,
+            visible = showBars || isHighlightMode,
             enter = slideInVertically { -it } + fadeIn(),
             exit = slideOutVertically { -it } + fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(OverlayBarColor)
-                    .statusBarsPadding()
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Kembali",
-                        tint = Color.White
-                    )
-                }
-
-                Column(
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 8.dp)
+                        .fillMaxWidth()
+                        .background(OverlayBarColor)
+                        .statusBarsPadding()
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "${currentSurah.number}. Surat ${currentSurah.name}",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "Juz' $currentJuz (Hal. ${currentPageInJuz.toArabicDigits()}/٢٠)  •  Hal. ${currentPage.toArabicDigits()} ($currentPage)",
-                        fontSize = 12.sp,
-                        color = Color(0xFFCFD8DC)
-                    )
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Kembali",
+                            tint = Color.White
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 6.dp)
+                    ) {
+                        Text(
+                            text = "${currentSurah.number}. Surat ${currentSurah.name}",
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White
+                        )
+                        Text(
+                            text = if (isHighlightMode) {
+                                if (isEraserMode) "Mode Hapus: Ketuk coretan stabilo untuk menghapus"
+                                else "Mode Stabilo Kuas: Sapu sekali di atas kalimat ayat"
+                            } else {
+                                "Juz' $currentJuz (${currentPageInJuz.toArabicDigits()}/٢٠)  •  Hal. ${currentPage.toArabicDigits()} ($currentPage)"
+                            },
+                            fontSize = 11.5.sp,
+                            color = if (isHighlightMode) Color(0xFFFFF59D) else Color(0xFFCFD8DC)
+                        )
+                    }
+
+                    // Tombol Mode Stabilo Kuas Hafalan
+                    IconButton(
+                        onClick = {
+                            isHighlightMode = !isHighlightMode
+                            isEraserMode = false
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Brush,
+                            contentDescription = "Stabilo Ayat",
+                            tint = if (isHighlightMode) Color(0xFFFFEB3B) else Color.White
+                        )
+                    }
+
+                    // Quick toggle Page Curl vs Standard Swipe
+                    IconButton(
+                        onClick = {
+                            pageCurlEnabled = !pageCurlEnabled
+                            prefs.pageCurlEnabled = pageCurlEnabled
+                            Toast.makeText(
+                                context,
+                                if (pageCurlEnabled) "Efek Membalik Kertas (Page Curl) aktif"
+                                else "Mode Geser Standar aktif",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (pageCurlEnabled) Icons.Outlined.AutoStories else Icons.Outlined.Swipe,
+                            contentDescription = "Ganti Efek Balik Kertas",
+                            tint = if (pageCurlEnabled) Color(0xFF64B5F6) else Color.White
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            val added = prefs.toggleBookmark(currentPage)
+                            isBookmarked = added
+                            Toast.makeText(
+                                context,
+                                if (added) "Halaman $currentPage ditambahkan ke Penanda"
+                                else "Penanda halaman $currentPage dihapus",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
+                            contentDescription = "Penanda",
+                            tint = if (isBookmarked) Color(0xFF64B5F6) else Color.White
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            nightMode = !nightMode
+                            prefs.nightMode = nightMode
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (nightMode) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                            contentDescription = "Mode Malam",
+                            tint = Color.White
+                        )
+                    }
                 }
 
-                IconButton(
-                    onClick = {
-                        pageCurlEnabled = !pageCurlEnabled
-                        prefs.pageCurlEnabled = pageCurlEnabled
-                        Toast.makeText(
-                            context,
-                            if (pageCurlEnabled) "Efek Membalik Kertas (Page Curl) aktif"
-                            else "Mode Geser Standar aktif",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                ) {
-                    Icon(
-                        imageVector = if (pageCurlEnabled) Icons.Outlined.AutoStories else Icons.Outlined.Swipe,
-                        contentDescription = "Ganti Efek Balik Kertas",
-                        tint = if (pageCurlEnabled) Color(0xFF64B5F6) else Color.White
-                    )
-                }
+                // Palet Stabilo Kuas Organik (Muncul di bawah Top Bar saat Mode Stabilo aktif)
+                AnimatedVisibility(visible = isHighlightMode) {
+                    Surface(
+                        color = Color(0xEB222428),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            // 4 Pilihan Warna Kuas Stabilo
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                HighlightManager.BrushColor.entries.forEach { brushCol ->
+                                    val isSelected = !isEraserMode && selectedBrushColor == brushCol
+                                    Box(
+                                        modifier = Modifier
+                                            .size(if (isSelected) 32.dp else 26.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(brushCol.swatchColor))
+                                            .border(
+                                                width = if (isSelected) 2.5.dp else 1.dp,
+                                                color = if (isSelected) Color.White else Color.Black.copy(alpha = 0.35f),
+                                                shape = CircleShape
+                                            )
+                                            .clickable {
+                                                selectedBrushColor = brushCol
+                                                isEraserMode = false
+                                            }
+                                    )
+                                }
+                            }
 
-                IconButton(
-                    onClick = {
-                        val added = prefs.toggleBookmark(currentPage)
-                        isBookmarked = added
-                        Toast.makeText(
-                            context,
-                            if (added) "Halaman $currentPage ditambahkan ke Penanda"
-                            else "Penanda halaman $currentPage dihapus",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                ) {
-                    Icon(
-                        imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
-                        contentDescription = "Penanda",
-                        tint = if (isBookmarked) Color(0xFF64B5F6) else Color.White
-                    )
-                }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Mode Penghapus (ketuk coretan untuk hapus)
+                                IconButton(
+                                    onClick = { isEraserMode = !isEraserMode }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AutoFixNormal,
+                                        contentDescription = "Hapus Coretan yang Disentuh",
+                                        tint = if (isEraserMode) Color(0xFFFF8A80) else Color.White
+                                    )
+                                }
 
-                IconButton(
-                    onClick = {
-                        nightMode = !nightMode
-                        prefs.nightMode = nightMode
+                                // Undo coretan terakhir
+                                IconButton(
+                                    onClick = {
+                                        HighlightManager.undoLastStroke(currentPage)
+                                        highlightVersion++
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.Undo,
+                                        contentDescription = "Urungkan (Undo)",
+                                        tint = Color.White
+                                    )
+                                }
+
+                                // Bersihkan semua coretan di halaman ini
+                                IconButton(
+                                    onClick = {
+                                        HighlightManager.clearPage(currentPage)
+                                        highlightVersion++
+                                        Toast.makeText(
+                                            context,
+                                            "Stabilo halaman $currentPage dibersihkan",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteSweep,
+                                        contentDescription = "Bersihkan Halaman",
+                                        tint = Color.White
+                                    )
+                                }
+
+                                // Selesai menandai
+                                Surface(
+                                    color = QuranColors.PrimaryAccent,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .clickable {
+                                            isHighlightMode = false
+                                            isEraserMode = false
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = "Selesai",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Selesai",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                ) {
-                    Icon(
-                        imageVector = if (nightMode) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                        contentDescription = "Mode Malam",
-                        tint = Color.White
-                    )
                 }
             }
         }
 
         // Bottom Bar Overlay (Page Slider RTL)
         AnimatedVisibility(
-            visible = showBars,
+            visible = showBars && !isHighlightMode,
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -402,16 +583,28 @@ private fun ReaderScreen(
 private fun MushafPageView(
     pageNumber: Int,
     nightMode: Boolean,
+    isHighlightMode: Boolean,
+    isEraserMode: Boolean,
+    selectedBrushColor: HighlightManager.BrushColor,
+    highlightVersion: Int,
+    onHighlightsModified: () -> Unit,
     getCachedBitmap: (Int) -> Bitmap?,
     loadPageBitmap: suspend (Int) -> Bitmap?,
     onSingleTap: () -> Unit
 ) {
+    val density = LocalDensity.current.density
     val cached = remember(pageNumber) { getCachedBitmap(pageNumber) }
     val bitmap by produceState<Bitmap?>(initialValue = cached, key1 = pageNumber) {
         if (value == null) {
             value = loadPageBitmap(pageNumber)
         }
     }
+
+    val strokes = remember(pageNumber, highlightVersion) {
+        HighlightManager.getStrokes(pageNumber)
+    }
+    val activeRawPoints = remember { mutableStateListOf<Pair<Float, Float>>() }
+    var livePreviewStroke by remember { mutableStateOf<HighlightManager.BrushStroke?>(null) }
 
     var scale by remember(pageNumber) { mutableFloatStateOf(1f) }
     var offset by remember(pageNumber) { mutableStateOf(Offset.Zero) }
@@ -421,24 +614,33 @@ private fun MushafPageView(
         "${pageNumber.toArabicDigits()}   •   جُزْء ${juz.toArabicDigits()}  ( ${pageInJuz.toArabicDigits()} / ٢٠ )"
     }
 
-    Box(
+    val highlightPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val dstRect = remember { Rect() }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(pageNumber) {
-                detectTapGestures(
-                    onTap = { onSingleTap() },
-                    onDoubleTap = {
-                        if (scale > 1.05f) {
-                            scale = 1f
-                            offset = Offset.Zero
-                        } else {
-                            scale = 2f
-                        }
+            .let { mod ->
+                if (!isHighlightMode) {
+                    mod.pointerInput(pageNumber) {
+                        detectTapGestures(
+                            onTap = { onSingleTap() },
+                            onDoubleTap = {
+                                if (scale > 1.05f) {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                } else {
+                                    scale = 2f
+                                }
+                            }
+                        )
                     }
-                )
+                } else {
+                    mod
+                }
             }
             .let { mod ->
-                if (scale > 1.01f) {
+                if (!isHighlightMode && scale > 1.01f) {
                     mod.pointerInput(pageNumber) {
                         detectTransformGestures { _, pan, zoom, _ ->
                             val newScale = (scale * zoom).coerceIn(1f, 3.5f)
@@ -452,23 +654,132 @@ private fun MushafPageView(
             },
         contentAlignment = Alignment.Center
     ) {
+        val w = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val h = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
+        fun computePageRect(): Rect {
+            val bmp = bitmap
+            val bw = (bmp?.width ?: 1024).toFloat().coerceAtLeast(1f)
+            val bh = (bmp?.height ?: 1656).toFloat().coerceAtLeast(1f)
+            val footerReserve = 34f * density
+            val availH = (h - footerReserve).coerceAtLeast(1f)
+            val s = min(w / bw, availH / bh)
+            val dw = (bw * s).roundToInt()
+            val dh = (bh * s).roundToInt()
+            val left = ((w - dw) * 0.5f).roundToInt()
+            val top = ((availH - dh) * 0.5f).roundToInt()
+            return Rect(left, top, left + dw, top + dh)
+        }
+
         val bmp = bitmap
         if (bmp != null) {
-            Image(
-                bitmap = bmp.asImageBitmap(),
-                contentDescription = "Halaman $pageNumber",
-                contentScale = ContentScale.Fit,
-                colorFilter = if (nightMode) ColorFilter.colorMatrix(InvertColorMatrix) else null,
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 34.dp)
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
                         translationX = offset.x
                         translationY = offset.y
                     }
-            )
+            ) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "Halaman $pageNumber",
+                    contentScale = ContentScale.Fit,
+                    colorFilter = if (nightMode) ColorFilter.colorMatrix(InvertColorMatrix) else null,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = 34.dp)
+                )
+
+                val allStrokes = if (livePreviewStroke != null) strokes + livePreviewStroke!! else strokes
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .let { m ->
+                            if (isHighlightMode) {
+                                m.pointerInput(pageNumber, isEraserMode, selectedBrushColor, w, h) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        activeRawPoints.clear()
+                                        livePreviewStroke = null
+                                        val r = computePageRect()
+                                        if (r.width() > 1 && r.height() > 1) {
+                                            val nx = ((down.position.x - r.left) / r.width()).coerceIn(0.01f, 0.99f)
+                                            val ny = ((down.position.y - r.top) / r.height()).coerceIn(0.01f, 0.99f)
+                                            if (isEraserMode) {
+                                                if (HighlightManager.eraseStrokeAt(pageNumber, nx, ny)) {
+                                                    onHighlightsModified()
+                                                }
+                                            } else {
+                                                activeRawPoints.add(nx to ny)
+                                                livePreviewStroke = HighlightManager.buildGuidedOrganicStroke(
+                                                    activeRawPoints,
+                                                    selectedBrushColor.id
+                                                )
+                                            }
+                                        }
+                                        down.consume()
+
+                                        while (true) {
+                                            val ev = awaitPointerEvent()
+                                            val pressed = ev.changes.filter { it.pressed }
+                                            if (pressed.isEmpty()) break
+                                            val ch = pressed.first()
+                                            if (r.width() > 1 && r.height() > 1) {
+                                                val nx = ((ch.position.x - r.left) / r.width()).coerceIn(0.01f, 0.99f)
+                                                val ny = ((ch.position.y - r.top) / r.height()).coerceIn(0.01f, 0.99f)
+                                                if (isEraserMode) {
+                                                    if (HighlightManager.eraseStrokeAt(pageNumber, nx, ny)) {
+                                                        onHighlightsModified()
+                                                    }
+                                                } else {
+                                                    activeRawPoints.add(nx to ny)
+                                                    livePreviewStroke = HighlightManager.buildGuidedOrganicStroke(
+                                                        activeRawPoints,
+                                                        selectedBrushColor.id
+                                                    )
+                                                }
+                                            }
+                                            ch.consume()
+                                        }
+
+                                        if (!isEraserMode && activeRawPoints.isNotEmpty()) {
+                                            val finalStroke = HighlightManager.buildGuidedOrganicStroke(
+                                                activeRawPoints.toList(),
+                                                selectedBrushColor.id
+                                            )
+                                            activeRawPoints.clear()
+                                            livePreviewStroke = null
+                                            if (finalStroke != null) {
+                                                HighlightManager.addStroke(pageNumber, finalStroke)
+                                                onHighlightsModified()
+                                            }
+                                        } else {
+                                            activeRawPoints.clear()
+                                            livePreviewStroke = null
+                                        }
+                                    }
+                                }
+                            } else {
+                                m
+                            }
+                        }
+                ) {
+                    if (allStrokes.isNotEmpty()) {
+                        val r = computePageRect()
+                        dstRect.set(r)
+                        HighlightManager.drawPageHighlights(
+                            canvas = drawContext.canvas.nativeCanvas,
+                            strokes = allStrokes,
+                            pageDstRect = dstRect,
+                            paint = highlightPaint,
+                            nightMode = nightMode
+                        )
+                    }
+                }
+            }
         } else {
             CircularProgressIndicator(color = QuranColors.PrimaryAccent)
         }
