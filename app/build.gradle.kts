@@ -82,9 +82,9 @@ android {
                 }
                 persistentRepoKeystore.exists() -> {
                     storeFile = persistentRepoKeystore
-                    storePassword = "fihaquran_store_pass"
+                    storePassword = "fihaquran_pass_123"
                     keyAlias = "fihaquran"
-                    keyPassword = "fihaquran_key_pass"
+                    keyPassword = "fihaquran_pass_123"
                 }
             }
         }
