@@ -49,8 +49,9 @@ tasks.named("preBuild") {
 val assetsUrl: String = (findProperty("assetsUrl") as String?)
     ?: "https://github.com/mundiah-art/FihaQuran/releases/download/quran-assets/quran-pages.zip"
 
-val ciVersionCode: Int = (findProperty("versionCode") as String?)?.toIntOrNull() ?: 3
+val ciVersionCode: Int = (findProperty("versionCode") as String?)?.toIntOrNull() ?: 4
 val keystoreFile: String? = System.getenv("KEYSTORE_FILE")
+val persistentRepoKeystore = file("signing/fiha-release.jks")
 
 android {
     namespace = "com.fiha.quran"
@@ -61,7 +62,7 @@ android {
         minSdk = 24
         targetSdk = 34
         versionCode = ciVersionCode
-        versionName = "1.2.0"
+        versionName = "1.3.0"
         buildConfigField("String", "ASSETS_URL", "\"$assetsUrl\"")
     }
 
@@ -72,11 +73,19 @@ android {
 
     signingConfigs {
         create("release") {
-            if (keystoreFile != null) {
-                storeFile = file(keystoreFile)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS")
-                keyPassword = System.getenv("KEY_PASSWORD")
+            when {
+                keystoreFile != null -> {
+                    storeFile = file(keystoreFile)
+                    storePassword = System.getenv("KEYSTORE_PASSWORD")
+                    keyAlias = System.getenv("KEY_ALIAS")
+                    keyPassword = System.getenv("KEY_PASSWORD")
+                }
+                persistentRepoKeystore.exists() -> {
+                    storeFile = persistentRepoKeystore
+                    storePassword = "fihaquran_store_pass"
+                    keyAlias = "fihaquran"
+                    keyPassword = "fihaquran_key_pass"
+                }
             }
         }
     }
@@ -89,7 +98,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = if (keystoreFile != null) {
+            signingConfig = if (keystoreFile != null || persistentRepoKeystore.exists()) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")

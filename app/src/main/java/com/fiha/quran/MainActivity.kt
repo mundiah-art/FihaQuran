@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,9 +30,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
@@ -47,9 +50,11 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Numbers
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -84,6 +89,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -119,6 +125,8 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
     private var bookmarks by mutableStateOf<List<Int>>(emptyList())
     private var nightMode by mutableStateOf(false)
     private var pageCurlEnabled by mutableStateOf(true)
+    private var updateState by mutableStateOf(AppUpdater.UpdateState())
+    private var showUpdateDialog by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -136,6 +144,8 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
                     bookmarks = bookmarks,
                     nightMode = nightMode,
                     pageCurlEnabled = pageCurlEnabled,
+                    updateState = updateState,
+                    showUpdateDialog = showUpdateDialog,
                     onRequestPermission = { requestStoragePermission() },
                     onStartDownload = { startAssetDownload() },
                     onCancelDownload = { AssetDownloader.cancel() },
@@ -151,6 +161,25 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
                     onRemoveBookmark = { page ->
                         prefs.toggleBookmark(page)
                         bookmarks = prefs.bookmarks()
+                    },
+                    onCheckUpdates = {
+                        showUpdateDialog = true
+                        AppUpdater.checkForUpdates(BuildConfig.VERSION_NAME) { st ->
+                            updateState = st
+                        }
+                    },
+                    onDownloadUpdate = { release ->
+                        AppUpdater.downloadAndInstall(this, release) { st ->
+                            updateState = st
+                        }
+                    },
+                    onInstallReadyUpdate = { file ->
+                        AppUpdater.installApk(this, file)
+                    },
+                    onDismissUpdateDialog = {
+                        if (updateState.status != AppUpdater.Status.DOWNLOADING) {
+                            showUpdateDialog = false
+                        }
                     }
                 )
             }
@@ -162,7 +191,6 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
         AssetDownloader.listener = this
         val wasMissingPerm = !hasPermission
         refreshState()
-        // Jika izin baru saja diberikan dan assets belum ada, otomatis mulai download!
         if (wasMissingPerm && hasPermission && !assetsComplete && !AssetDownloader.isRunning) {
             startAssetDownload()
         }
@@ -259,13 +287,19 @@ fun QuranMainScreen(
     bookmarks: List<Int> = emptyList(),
     nightMode: Boolean = false,
     pageCurlEnabled: Boolean = true,
+    updateState: AppUpdater.UpdateState = AppUpdater.UpdateState(),
+    showUpdateDialog: Boolean = false,
     onRequestPermission: () -> Unit = {},
     onStartDownload: () -> Unit = {},
     onCancelDownload: () -> Unit = {},
     onOpenPage: (Int) -> Unit = {},
     onToggleNightMode: (Boolean) -> Unit = {},
     onTogglePageCurl: (Boolean) -> Unit = {},
-    onRemoveBookmark: (Int) -> Unit = {}
+    onRemoveBookmark: (Int) -> Unit = {},
+    onCheckUpdates: () -> Unit = {},
+    onDownloadUpdate: (AppUpdater.ReleaseInfo) -> Unit = {},
+    onInstallReadyUpdate: (java.io.File) -> Unit = {},
+    onDismissUpdateDialog: () -> Unit = {}
 ) {
     val tabs = listOf("SURAT", "JUZ'", "PENANDA")
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabs.size })
@@ -345,6 +379,25 @@ fun QuranMainScreen(
                                         onClick = {
                                             showOverflowMenu = false
                                             showSettingsDialog = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "Cek Update Aplikasi",
+                                                color = QuranColors.TextPrimary
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.SystemUpdate,
+                                                contentDescription = null,
+                                                tint = QuranColors.PrimaryAccent
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onCheckUpdates()
                                         }
                                     )
                                     DropdownMenuItem(
@@ -510,7 +563,6 @@ fun QuranMainScreen(
                 .padding(innerPadding)
                 .background(QuranColors.SurfacePrimary)
         ) {
-            // Banner Izin / Download Assets (muncul otomatis jika 604 halaman belum lengkap)
             AnimatedVisibility(visible = !hasPermission || !assetsComplete) {
                 AssetSetupBanner(
                     hasPermission = hasPermission,
@@ -522,7 +574,6 @@ fun QuranMainScreen(
                 )
             }
 
-            // C. Scrollable Content inside HorizontalPager for SURAT / JUZ' / PENANDA
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize()
@@ -556,6 +607,10 @@ fun QuranMainScreen(
             downloadState = downloadState,
             onTogglePageCurl = onTogglePageCurl,
             onToggleNightMode = onToggleNightMode,
+            onCheckUpdates = {
+                showSettingsDialog = false
+                onCheckUpdates()
+            },
             onRequestPermission = {
                 showSettingsDialog = false
                 onRequestPermission()
@@ -565,6 +620,16 @@ fun QuranMainScreen(
                 onStartDownload()
             },
             onDismiss = { showSettingsDialog = false }
+        )
+    }
+
+    if (showUpdateDialog) {
+        AppUpdateDialog(
+            updateState = updateState,
+            onDownloadUpdate = onDownloadUpdate,
+            onInstallReadyUpdate = onInstallReadyUpdate,
+            onRetryCheck = onCheckUpdates,
+            onDismiss = onDismissUpdateDialog
         )
     }
 
@@ -581,6 +646,211 @@ fun QuranMainScreen(
 }
 
 // ============================================================================
+// DIALOG UPDATE GITHUB RELEASE & CHANGELOG
+// ============================================================================
+@Composable
+private fun AppUpdateDialog(
+    updateState: AppUpdater.UpdateState,
+    onDownloadUpdate: (AppUpdater.ReleaseInfo) -> Unit,
+    onInstallReadyUpdate: (java.io.File) -> Unit,
+    onRetryCheck: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = QuranColors.SurfacePrimary,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Outlined.SystemUpdate,
+                    contentDescription = null,
+                    tint = QuranColors.PrimaryAccent
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = when (updateState.status) {
+                        AppUpdater.Status.CHECKING -> "Memeriksa Update…"
+                        AppUpdater.Status.AVAILABLE -> "Update Tersedia!"
+                        AppUpdater.Status.UP_TO_DATE -> "Aplikasi Sudah Terbaru"
+                        AppUpdater.Status.DOWNLOADING -> "Mengunduh Update…"
+                        AppUpdater.Status.READY_TO_INSTALL -> "Siap Di-install"
+                        AppUpdater.Status.ERROR -> "Gagal Memeriksa Update"
+                        AppUpdater.Status.IDLE -> "Cek Update"
+                    },
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = QuranColors.TextPrimary
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                when (updateState.status) {
+                    AppUpdater.Status.CHECKING, AppUpdater.Status.IDLE -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.5.dp,
+                                color = QuranColors.PrimaryAccent
+                            )
+                            Text(
+                                text = "Menghubungi GitHub Release mundiah-art/FihaQuran…",
+                                fontSize = 14.sp,
+                                color = QuranColors.TextSecondary
+                            )
+                        }
+                    }
+
+                    AppUpdater.Status.AVAILABLE, AppUpdater.Status.UP_TO_DATE -> {
+                        val rel = updateState.release
+                        Text(
+                            text = "Versi terpasang: v${BuildConfig.VERSION_NAME}",
+                            fontSize = 13.sp,
+                            color = QuranColors.TextSecondary
+                        )
+                        if (rel != null) {
+                            Text(
+                                text = "Versi terbaru di GitHub: ${rel.tagName}" +
+                                    if (rel.apkSizeBytes > 0) " (${formatMb(rel.apkSizeBytes)})" else "",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (rel.isNewer) QuranColors.PrimaryAccent else QuranColors.TextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Changelog / Catatan Rilis:",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = QuranColors.TextPrimary
+                            )
+                            Surface(
+                                color = Color(0xFFF5F7F9),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 200.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .padding(10.dp)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
+                                    Text(
+                                        text = rel.changelog,
+                                        fontSize = 12.5.sp,
+                                        color = QuranColors.TextPrimary
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Anda sudah menggunakan versi terbaru FihaQuran.",
+                                fontSize = 14.sp,
+                                color = QuranColors.TextPrimary
+                            )
+                        }
+                    }
+
+                    AppUpdater.Status.DOWNLOADING -> {
+                        val done = updateState.downloadedBytes
+                        val total = updateState.totalBytes
+                        Text(
+                            text = "Mengunduh ${updateState.release?.tagName ?: "APK"}: ${formatMb(done)}" +
+                                if (total > 0) " / ${formatMb(total)}" else "",
+                            fontSize = 14.sp,
+                            color = QuranColors.TextPrimary
+                        )
+                        if (total > 0) {
+                            LinearProgressIndicator(
+                                progress = { (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = QuranColors.PrimaryAccent
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = QuranColors.PrimaryAccent
+                            )
+                        }
+                    }
+
+                    AppUpdater.Status.READY_TO_INSTALL -> {
+                        Text(
+                            text = "File update ${updateState.release?.tagName ?: ""} selesai diunduh. Tekan \"Install Sekarang\" jika jendela instalasi belum terbuka.",
+                            fontSize = 14.sp,
+                            color = QuranColors.TextPrimary
+                        )
+                    }
+
+                    AppUpdater.Status.ERROR -> {
+                        Text(
+                            text = updateState.errorMessage,
+                            fontSize = 13.5.sp,
+                            color = Color(0xFFD32F2F)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when (updateState.status) {
+                AppUpdater.Status.AVAILABLE -> {
+                    val rel = updateState.release
+                    if (rel != null) {
+                        Button(
+                            onClick = { onDownloadUpdate(rel) },
+                            colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text("Update Sekarang")
+                        }
+                    }
+                }
+                AppUpdater.Status.UP_TO_DATE -> {
+                    val rel = updateState.release
+                    if (rel != null && rel.apkDownloadUrl.isNotEmpty()) {
+                        TextButton(onClick = { onDownloadUpdate(rel) }) {
+                            Text("UNDUH ULANG", color = QuranColors.PrimaryAccent)
+                        }
+                    }
+                }
+                AppUpdater.Status.READY_TO_INSTALL -> {
+                    val file = updateState.apkFile
+                    if (file != null) {
+                        Button(
+                            onClick = { onInstallReadyUpdate(file) },
+                            colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text("Install Sekarang")
+                        }
+                    }
+                }
+                AppUpdater.Status.ERROR -> {
+                    TextButton(onClick = onRetryCheck) {
+                        Text("COBA LAGI", color = QuranColors.PrimaryAccent)
+                    }
+                }
+                else -> {}
+            }
+        },
+        dismissButton = {
+            if (updateState.status != AppUpdater.Status.DOWNLOADING) {
+                TextButton(onClick = onDismiss) {
+                    Text("TUTUP", color = QuranColors.TextSecondary)
+                }
+            }
+        }
+    )
+}
+
+// ============================================================================
 // DIALOG PENGATURAN (Dari Menu Titik 3 Pojok Kanan Atas)
 // ============================================================================
 @Composable
@@ -592,6 +862,7 @@ private fun QuranSettingsDialog(
     downloadState: AssetDownloader.State,
     onTogglePageCurl: (Boolean) -> Unit,
     onToggleNightMode: (Boolean) -> Unit,
+    onCheckUpdates: () -> Unit,
     onRequestPermission: () -> Unit,
     onStartDownload: () -> Unit,
     onDismiss: () -> Unit
@@ -702,7 +973,39 @@ private fun QuranSettingsDialog(
 
                 HorizontalDivider(thickness = 0.5.dp, color = QuranColors.DividerColor)
 
-                // 3. Info Penyimpanan Assets Mushaf
+                // 3. Cek Pembaruan Aplikasi (GitHub Release + Changelog)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onCheckUpdates() }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SystemUpdate,
+                        contentDescription = null,
+                        tint = QuranColors.PrimaryAccent,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Cek Update Aplikasi (v${BuildConfig.VERSION_NAME})",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = QuranColors.TextPrimary
+                        )
+                        Text(
+                            text = "Periksa rilis terbaru & changelog dari GitHub serta update langsung",
+                            fontSize = 12.sp,
+                            color = QuranColors.TextSecondary
+                        )
+                    }
+                }
+
+                HorizontalDivider(thickness = 0.5.dp, color = QuranColors.DividerColor)
+
+                // 4. Info Penyimpanan Assets Mushaf
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "Penyimpanan Halaman Mushaf",
@@ -767,7 +1070,6 @@ private fun SuratTabList(
         } else {
             val numberQuery = q.toIntOrNull()
             buildList {
-                // Jika user mengetik angka halaman 1..604, tampilkan pintasan langsung ke halaman tsb
                 if (numberQuery != null && numberQuery in 1..QuranData.TOTAL_PAGES) {
                     val s = QuranData.surahForPage(numberQuery)
                     add(
@@ -1125,7 +1427,6 @@ fun SurahItemRow(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Column 1 (Surah Number): Fixed width 40.dp, 18.sp, #212121, Center
             Text(
                 text = item.number.toString(),
                 modifier = Modifier.width(40.dp),
@@ -1134,10 +1435,8 @@ fun SurahItemRow(
                 textAlign = TextAlign.Center
             )
 
-            // Spacing: 12.dp
             Spacer(modifier = Modifier.width(12.dp))
 
-            // Column 2 (Surah Details): weight(1f)
             Column(
                 modifier = Modifier.weight(1f)
             ) {
@@ -1158,7 +1457,6 @@ fun SurahItemRow(
                 )
             }
 
-            // Column 3 (Page Number): 14.sp, #757575, End
             Text(
                 text = item.page.toString(),
                 fontSize = 14.sp,

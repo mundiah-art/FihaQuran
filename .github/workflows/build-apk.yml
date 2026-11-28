@@ -25,7 +25,7 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
-      - name: Siapkan keystore (opsional, dari Secrets)
+      - name: Siapkan keystore tetap (agar In-App Update selalu bisa install tanpa uninstall)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
@@ -34,7 +34,21 @@ jobs:
             echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
             echo "Pakai keystore release dari Secrets"
           else
-            echo "Secret KEYSTORE_BASE64 kosong -> APK ditandatangani debug key"
+            mkdir -p app/signing
+            if [ ! -f "app/signing/fiha-release.jks" ]; then
+              keytool -genkeypair -v \
+                -keystore app/signing/fiha-release.jks \
+                -alias fihaquran \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -storepass fihaquran_store_pass \
+                -keypass fihaquran_key_pass \
+                -dname "CN=FihaQuran, OU=Mobile, O=Fiha, L=ID, S=ID, C=ID"
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add -f app/signing/fiha-release.jks
+              git commit -m "Add persistent signing keystore for seamless in-app updates [skip ci]" || true
+              git push origin HEAD:main || true
+            fi
           fi
 
       - name: Build release APK

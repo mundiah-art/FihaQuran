@@ -2,8 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Unduh assets halaman mushaf dari GitHub Release -->
+    <!-- Unduh assets halaman mushaf & cek update dari GitHub Release -->
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Install langsung update APK dari dalam aplikasi -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Simpan assets di /sdcard/FihaQuran (folder publik, tetap ada walau uninstall) -->
     <uses-permission
@@ -40,5 +43,15 @@
             android:name=".ReaderActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="false" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

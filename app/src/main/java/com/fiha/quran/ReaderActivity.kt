@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
@@ -68,6 +70,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -80,8 +83,10 @@ import kotlin.math.roundToInt
 
 /**
  * Layar baca Mushaf 604 halaman:
- * - Mendukung mode Interactive 3D Paper Page Curl (seperti membalik lembaran buku/PDF fisik mengikuti jari)
- * - Maupun mode Geser Standar (HorizontalPager RTL) yang dapat diganti dari Pengaturan atau tombol di Top Bar.
+ * - Mendukung mode Interactive 3D Paper Page Curl bebas jitter & mode Geser Standar (HorizontalPager RTL)
+ * - Menampilkan nomor halaman Arab (١٢٣٤٥٦٧٨٩٠) di bawah tengah mushaf:
+ *   1. Nomor halaman keseluruhan (١ - ٦٠٤)
+ *   2. Nomor halaman per Juz (١ - ٢٠)
  */
 class ReaderActivity : ComponentActivity() {
 
@@ -90,7 +95,7 @@ class ReaderActivity : ComponentActivity() {
     }
 
     private lateinit var prefs: Prefs
-    private val bitmapCache = LruCache<Int, Bitmap>(9)
+    private val bitmapCache = LruCache<Int, Bitmap>(10)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -108,6 +113,7 @@ class ReaderActivity : ComponentActivity() {
                 ReaderScreen(
                     initialPage = initialPage,
                     prefs = prefs,
+                    getCachedBitmap = { page -> bitmapCache.get(page) },
                     loadPageBitmap = { page -> loadBitmap(page, screenWidth) },
                     onBack = { finish() }
                 )
@@ -158,6 +164,7 @@ private val OverlayBarColor = Color(0xD91A1A1A)
 private fun ReaderScreen(
     initialPage: Int,
     prefs: Prefs,
+    getCachedBitmap: (Int) -> Bitmap?,
     loadPageBitmap: suspend (Int) -> Bitmap?,
     onBack: () -> Unit
 ) {
@@ -166,7 +173,7 @@ private fun ReaderScreen(
 
     var currentPage by remember { mutableIntStateOf(initialPage) }
     var pageCurlEnabled by remember { mutableStateOf(prefs.pageCurlEnabled) }
-    var showBars by remember { mutableStateOf(true) }
+    var showBars by remember { mutableStateOf(false) }
     var nightMode by remember { mutableStateOf(prefs.nightMode) }
     var isBookmarked by remember(currentPage) { mutableStateOf(prefs.isBookmarked(currentPage)) }
 
@@ -175,7 +182,6 @@ private fun ReaderScreen(
         pageCount = { QuranData.TOTAL_PAGES }
     )
 
-    // Sync pagerState when in standard swipe mode
     LaunchedEffect(pagerState, pageCurlEnabled) {
         if (!pageCurlEnabled) {
             snapshotFlow { pagerState.currentPage + 1 }
@@ -188,7 +194,6 @@ private fun ReaderScreen(
         }
     }
 
-    // Keep pagerState aligned when switching from PageCurl mode to Standard Swipe mode
     LaunchedEffect(pageCurlEnabled) {
         if (!pageCurlEnabled && pagerState.currentPage != currentPage - 1) {
             pagerState.scrollToPage(currentPage - 1)
@@ -196,7 +201,7 @@ private fun ReaderScreen(
     }
 
     val currentSurah = QuranData.surahForPage(currentPage)
-    val currentJuz = QuranData.juzForPage(currentPage)
+    val (currentJuz, currentPageInJuz) = pageInJuzTwenty(currentPage)
 
     Box(
         modifier = Modifier
@@ -204,10 +209,10 @@ private fun ReaderScreen(
             .background(if (nightMode) NightBackground else PaperBackground)
     ) {
         if (pageCurlEnabled) {
-            // Mode 1: Interactive 3D Paper Page Curl (seperti membalik buku fisik mengikuti jari)
             InteractivePageCurlReader(
                 currentPage = currentPage,
                 nightMode = nightMode,
+                getCachedBitmap = getCachedBitmap,
                 loadPageBitmap = loadPageBitmap,
                 onPageChanged = { newPage ->
                     currentPage = newPage
@@ -218,7 +223,6 @@ private fun ReaderScreen(
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            // Mode 2: Geser Standar (HorizontalPager RTL)
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                 HorizontalPager(
                     state = pagerState,
@@ -229,6 +233,7 @@ private fun ReaderScreen(
                     MushafPageView(
                         pageNumber = pageNumber,
                         nightMode = nightMode,
+                        getCachedBitmap = getCachedBitmap,
                         loadPageBitmap = loadPageBitmap,
                         onSingleTap = { showBars = !showBars }
                     )
@@ -271,13 +276,12 @@ private fun ReaderScreen(
                         color = Color.White
                     )
                     Text(
-                        text = "Juz' $currentJuz  •  Halaman $currentPage",
+                        text = "Juz' $currentJuz (Hal. ${currentPageInJuz.toArabicDigits()}/٢٠)  •  Hal. ${currentPage.toArabicDigits()} ($currentPage)",
                         fontSize = 12.sp,
                         color = Color(0xFFCFD8DC)
                     )
                 }
 
-                // Quick toggle Page Curl vs Standard Swipe
                 IconButton(
                     onClick = {
                         pageCurlEnabled = !pageCurlEnabled
@@ -350,12 +354,12 @@ private fun ReaderScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Juz' $currentJuz",
+                        text = "Juz' $currentJuz (${currentPageInJuz.toArabicDigits()} / ٢٠)",
                         fontSize = 12.sp,
                         color = Color(0xFFCFD8DC)
                     )
                     Text(
-                        text = "Halaman $currentPage / ${QuranData.TOTAL_PAGES}",
+                        text = "Hal. ${currentPage.toArabicDigits()} / ${QuranData.TOTAL_PAGES.toArabicDigits()} ($currentPage)",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = Color.White
@@ -398,15 +402,24 @@ private fun ReaderScreen(
 private fun MushafPageView(
     pageNumber: Int,
     nightMode: Boolean,
+    getCachedBitmap: (Int) -> Bitmap?,
     loadPageBitmap: suspend (Int) -> Bitmap?,
     onSingleTap: () -> Unit
 ) {
-    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = pageNumber) {
-        value = loadPageBitmap(pageNumber)
+    val cached = remember(pageNumber) { getCachedBitmap(pageNumber) }
+    val bitmap by produceState<Bitmap?>(initialValue = cached, key1 = pageNumber) {
+        if (value == null) {
+            value = loadPageBitmap(pageNumber)
+        }
     }
 
     var scale by remember(pageNumber) { mutableFloatStateOf(1f) }
     var offset by remember(pageNumber) { mutableStateOf(Offset.Zero) }
+
+    val (juz, pageInJuz) = remember(pageNumber) { pageInJuzTwenty(pageNumber) }
+    val arabicFooter = remember(pageNumber) {
+        "${pageNumber.toArabicDigits()}   •   جُزْء ${juz.toArabicDigits()}  ( ${pageInJuz.toArabicDigits()} / ٢٠ )"
+    }
 
     Box(
         modifier = Modifier
@@ -448,6 +461,7 @@ private fun MushafPageView(
                 colorFilter = if (nightMode) ColorFilter.colorMatrix(InvertColorMatrix) else null,
                 modifier = Modifier
                     .fillMaxSize()
+                    .padding(bottom = 34.dp)
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
@@ -457,6 +471,31 @@ private fun MushafPageView(
             )
         } else {
             CircularProgressIndicator(color = QuranColors.PrimaryAccent)
+        }
+
+        // Nomor Halaman Angka Arab di Bawah Tengah Mushaf
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 10.dp)
+                .background(
+                    color = if (nightMode) Color(0xD71C1C1E) else Color(0xE6F4EEDF),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                .border(
+                    width = 1.dp,
+                    color = if (nightMode) Color(0x6EBEAF8C) else Color(0x8CAF9E7D),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                .padding(horizontal = 14.dp, vertical = 3.dp)
+        ) {
+            Text(
+                text = arabicFooter,
+                fontSize = 13.5.sp,
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.Bold,
+                color = if (nightMode) Color(0xFFE6E1D2) else Color(0xFF2D261C)
+            )
         }
     }
 }
