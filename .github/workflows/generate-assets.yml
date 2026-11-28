@@ -1,0 +1,98 @@
+name: Generate Quran Assets
+
+# Jalankan manual sekali saja: tab Actions -> Generate Quran Assets -> Run workflow.
+# Hasil: Release dengan tag "quran-assets" berisi quran-pages.zip (page001.png ... page604.png).
+
+on:
+  workflow_dispatch:
+    inputs:
+      width:
+        description: 'Lebar gambar halaman (px)'
+        default: '1024'
+        required: true
+      compress:
+        description: 'Kompres PNG dengan pngquant (ukuran jauh lebih kecil)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      WIDTH: ${{ github.event.inputs.width }}
+    steps:
+      - name: Checkout generator quran.com-images
+        uses: actions/checkout@v4
+        with:
+          repository: quran/quran.com-images
+          path: generator
+
+      - name: Build & start container (MySQL + Perl)
+        working-directory: generator
+        run: |
+          mkdir -p output
+          docker compose up -d --build
+          docker compose ps
+
+      - name: Tunggu database siap (coba generate halaman 1)
+        working-directory: generator
+        run: |
+          for i in $(seq 1 30); do
+            if docker compose run --rm gen /app/script/generate.pl --width "$WIDTH" --output ./output/ --pages 1; then
+              echo "Generator siap"; exit 0
+            fi
+            echo "Belum siap (percobaan $i), tunggu 10 detik..."; sleep 10
+          done
+          docker compose logs
+          exit 1
+
+      - name: Generate 604 halaman
+        working-directory: generator
+        run: docker compose run --rm gen /app/script/generate.pl --width "$WIDTH" --output ./output/ --pages 1..604
+
+      - name: Normalisasi nama file -> pageNNN.png
+        run: |
+          mkdir -p dist/pages
+          find generator/output -type f -iname '*.png' | while read -r f; do
+            b=$(basename "$f")
+            n=$(echo "$b" | grep -oE '[0-9]+' | tail -1)
+            [ -z "$n" ] && continue
+            n=$((10#$n))
+            if [ "$n" -ge 1 ] && [ "$n" -le 604 ]; then
+              cp "$f" "dist/pages/$(printf 'page%03d.png' "$n")"
+            fi
+          done
+          count=$(ls dist/pages | wc -l)
+          echo "Total halaman: $count"
+          if [ "$count" -ne 604 ]; then
+            echo "Isi output generator:"; find generator/output | head -50
+            echo "ERROR: harusnya 604 halaman"; exit 1
+          fi
+
+      - name: Kompres PNG (pngquant)
+        if: ${{ github.event.inputs.compress == 'true' }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq pngquant
+          du -sh dist/pages
+          pngquant --quality=65-90 --skip-if-larger --force --ext .png dist/pages/*.png || true
+          du -sh dist/pages
+
+      - name: Zip
+        run: |
+          cd dist
+          zip -q -0 -r quran-pages.zip pages
+          ls -la quran-pages.zip
+          echo "### quran-pages.zip: $(du -h quran-pages.zip | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload ke Release "quran-assets"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: quran-assets
+          name: Quran page assets (width ${{ github.event.inputs.width }})
+          body: Gambar 604 halaman mushaf hasil generate dari quran/quran.com-images. Diunduh otomatis oleh aplikasi FihaQuran.
+          files: dist/quran-pages.zip
+          make_latest: false
