@@ -245,6 +245,9 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
         bookmarks = prefs.bookmarks()
 
         if (hasPermission) {
+            if (prefs.isV2Layout && !Storage.quickIsV2Complete()) {
+                prefs.mushafLayout = Prefs.LAYOUT_CLASSIC
+            }
             // Fast path instan di MainThread agar aplikasi langsung terbuka 0ms tanpa lag:
             if (Storage.quickIsClassicComplete()) {
                 availablePages = QuranData.TOTAL_PAGES
@@ -253,8 +256,12 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
             // Hitung detail file di background thread (IO) agar UI tidak pernah tertahan
             kotlin.concurrent.thread(name = "FihaQuran-RefreshIO") {
                 val count = Storage.availableCount()
+                val v2Complete = Storage.isV2Complete()
                 val hl = HighlightManager.listHighlightedPages()
                 runOnUiThread {
+                    if (prefs.isV2Layout && !v2Complete) {
+                        prefs.mushafLayout = Prefs.LAYOUT_CLASSIC
+                    }
                     availablePages = count
                     assetsComplete = count == QuranData.TOTAL_PAGES
                     highlightedPages = hl
@@ -283,8 +290,11 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
             requestStoragePermission()
             return
         }
-        // Untuk mode V2 (1421H Madani), halaman yang belum ada akan di-render/diunduh otomatis saat dibuka
-        if (!prefs.isV2Layout && !Storage.pageFile(page).exists()) {
+        if (prefs.isV2Layout && !Storage.isV2Complete()) {
+            prefs.mushafLayout = Prefs.LAYOUT_CLASSIC
+        }
+        val pageExists = if (prefs.isV2Layout) Storage.v2PageFile(page).exists() else Storage.pageFile(page).exists()
+        if (!pageExists) {
             if (!AssetDownloader.isRunning) {
                 Toast.makeText(this, "Mengunduh halaman mushaf terlebih dahulu…", Toast.LENGTH_SHORT).show()
                 startAssetDownload()

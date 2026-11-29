@@ -41,10 +41,16 @@ object Storage {
     fun quickIsClassicComplete(): Boolean =
         pageFile(1).exists() && pageFile(300).exists() && pageFile(604).exists()
 
+    fun quickIsV2Complete(): Boolean =
+        v2PageFile(1).exists() && v2PageFile(300).exists() && v2PageFile(604).exists()
+
     fun v2AvailableCount(): Int {
         val list = v2PagesDir.list() ?: return 0
-        return list.count { it.startsWith("page") && it.endsWith(".png") }
+        return list.count { it.startsWith("page") && it.endsWith(".png") }.coerceAtMost(QuranData.TOTAL_PAGES)
     }
+
+    fun isV2Complete(): Boolean =
+        v2AvailableCount() >= QuranData.TOTAL_PAGES
 
     fun availableCount(): Int {
         val list = pagesDir.list() ?: return 0

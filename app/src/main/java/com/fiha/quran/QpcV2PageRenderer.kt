@@ -499,5 +499,10 @@ object QpcV2PageRenderer {
                 publishZip(ZipState(ZipPhase.EXTRACTING, (i + 1).toLong(), entries.size.toLong(), "Mengekstrak…"))
             }
         }
+
+        val avail = Storage.v2AvailableCount()
+        if (avail < QuranData.TOTAL_PAGES) {
+            throw IOException("Paket V2 belum lengkap ($avail / ${QuranData.TOTAL_PAGES} halaman). Silakan ulangi unduhan.")
+        }
     }
 }

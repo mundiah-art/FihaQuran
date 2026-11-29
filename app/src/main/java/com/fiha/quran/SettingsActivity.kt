@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
@@ -108,7 +109,7 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
     private var mushafLayout by mutableStateOf(Prefs.LAYOUT_CLASSIC)
     private var hasPermission by mutableStateOf(false)
     private var availablePages by mutableIntStateOf(0)
-    private var v2AvailablePages by mutableIntStateOf(1)
+    private var v2AvailablePages by mutableIntStateOf(0)
     private var highlightedPagesCount by mutableIntStateOf(0)
     private var downloadState by mutableStateOf(AssetDownloader.state)
     private var updateState by mutableStateOf(AppUpdater.UpdateState())
@@ -152,7 +153,7 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
                         )
                     },
                     onRefreshV2Count = {
-                        v2AvailablePages = if (hasPermission) Storage.v2AvailableCount().coerceAtLeast(1) else 1
+                        v2AvailablePages = if (hasPermission) Storage.v2AvailableCount() else 0
                     },
                     onCheckUpdates = {
                         showUpdateDialog = true
@@ -227,20 +228,31 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
             if (Storage.quickIsClassicComplete()) {
                 availablePages = QuranData.TOTAL_PAGES
             }
+            if (Storage.quickIsV2Complete()) {
+                v2AvailablePages = QuranData.TOTAL_PAGES
+            }
             kotlin.concurrent.thread(name = "FihaQuran-SettingsIO") {
                 val classicCnt = Storage.availableCount()
-                val v2Cnt = Storage.v2AvailableCount().coerceAtLeast(1)
+                val v2Cnt = Storage.v2AvailableCount()
                 val hlCnt = HighlightManager.listHighlightedPages().size
                 runOnUiThread {
                     availablePages = classicCnt
                     v2AvailablePages = v2Cnt
                     highlightedPagesCount = hlCnt
+                    if (mushafLayout == Prefs.LAYOUT_V2_1421H && v2Cnt < QuranData.TOTAL_PAGES) {
+                        prefs.mushafLayout = Prefs.LAYOUT_CLASSIC
+                        mushafLayout = Prefs.LAYOUT_CLASSIC
+                    }
                 }
             }
         } else {
             availablePages = 0
-            v2AvailablePages = 1
+            v2AvailablePages = 0
             highlightedPagesCount = 0
+            if (mushafLayout == Prefs.LAYOUT_V2_1421H) {
+                prefs.mushafLayout = Prefs.LAYOUT_CLASSIC
+                mushafLayout = Prefs.LAYOUT_CLASSIC
+            }
         }
     }
 
@@ -869,12 +881,55 @@ private fun MushafLayoutSelectorSection(
 
     var zoomedPreviewEdition by remember { mutableStateOf<String?>(null) }
     var v2ZipState by remember { mutableStateOf(QpcV2PageRenderer.zipState) }
+    var pendingAutoSelectV2 by remember { mutableStateOf(false) }
+    val isV2PackageComplete = hasPermission && v2AvailablePages >= QuranData.TOTAL_PAGES
+
+    fun trySelectV2OrPromptDownload() {
+        if (isV2PackageComplete) {
+            onSelectLayout(Prefs.LAYOUT_V2_1421H)
+        } else if (!hasPermission) {
+            Toast.makeText(
+                context,
+                "Izinkan penyimpanan lalu unduh paket V2 1421H lengkap (604 halaman) terlebih dahulu",
+                Toast.LENGTH_LONG
+            ).show()
+            onRequestPermission()
+        } else {
+            pendingAutoSelectV2 = true
+            if (!QpcV2PageRenderer.isZipRunning) {
+                Toast.makeText(
+                    context,
+                    "Mengunduh paket penuh V2 1421H Madani (604 halaman) terlebih dahulu…",
+                    Toast.LENGTH_LONG
+                ).show()
+                QpcV2PageRenderer.startZipDownload()
+                v2ZipState = QpcV2PageRenderer.zipState
+            } else {
+                Toast.makeText(
+                    context,
+                    "Sedang mengunduh paket V2 1421H Madani, mohon tunggu hingga selesai…",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
 
     androidx.compose.runtime.DisposableEffect(Unit) {
         val listener = QpcV2PageRenderer.ZipListener { st ->
             v2ZipState = st
             if (st.phase == QpcV2PageRenderer.ZipPhase.DONE || st.phase == QpcV2PageRenderer.ZipPhase.ERROR) {
                 onRefreshV2Count()
+                if (st.phase == QpcV2PageRenderer.ZipPhase.DONE && Storage.isV2Complete()) {
+                    if (pendingAutoSelectV2) {
+                        pendingAutoSelectV2 = false
+                        onSelectLayout(Prefs.LAYOUT_V2_1421H)
+                        Toast.makeText(
+                            context,
+                            "Paket V2 1421H lengkap! Tipe halaman V2 1421H Madani diaktifkan.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
             }
         }
         QpcV2PageRenderer.zipListener = listener
@@ -892,7 +947,7 @@ private fun MushafLayoutSelectorSection(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "Pilih gaya khat & tata letak Mushaf Madinah. Contoh di bawah adalah Surat Al-Ikhlas & Al-Falaq (Halaman 604). Ketuk kartu untuk memilih, atau ketuk gambar untuk memperbesar.",
+            text = "Pilih gaya khat & tata letak Mushaf Madinah. Contoh di bawah adalah Surat Al-Ikhlas & Al-Falaq (Halaman 604). Untuk menggunakan V2 1421H Madani, paket penuh 604 halaman wajib diunduh terlebih dahulu.",
             fontSize = 13.sp,
             color = QuranColors.TextSecondary
         )
@@ -909,19 +964,26 @@ private fun MushafLayoutSelectorSection(
                 bitmap = classicBitmap,
                 nightMode = nightMode,
                 modifier = Modifier.weight(1f),
-                onSelect = { onSelectLayout(Prefs.LAYOUT_CLASSIC) },
+                onSelect = {
+                    pendingAutoSelectV2 = false
+                    onSelectLayout(Prefs.LAYOUT_CLASSIC)
+                },
                 onZoom = { zoomedPreviewEdition = Prefs.LAYOUT_CLASSIC }
             )
 
-            // Pilihan 2: Madani Mushaf (1421H)
+            // Pilihan 2: Madani Mushaf (1421H) — wajib unduh paket V2 full 604 halaman terlebih dahulu
             LayoutPreviewOptionCard(
                 title = "V2 1421H Madani",
-                subtitle = "The 1421 new Madani script (KFGQPC)",
+                subtitle = if (isV2PackageComplete) {
+                    "The 1421 new Madani script (Siap)"
+                } else {
+                    "Wajib unduh paket V2 full ($v2AvailablePages/${QuranData.TOTAL_PAGES})"
+                },
                 isSelected = selectedLayout == Prefs.LAYOUT_V2_1421H,
                 bitmap = v2Bitmap,
                 nightMode = nightMode,
                 modifier = Modifier.weight(1f),
-                onSelect = { onSelectLayout(Prefs.LAYOUT_V2_1421H) },
+                onSelect = { trySelectV2OrPromptDownload() },
                 onZoom = { zoomedPreviewEdition = Prefs.LAYOUT_V2_1421H }
             )
         }
@@ -951,85 +1013,107 @@ private fun MushafLayoutSelectorSection(
             }
         }
 
-        // Info & unduh ZIP penuh khusus jika V2 1421H Madani dipilih
-        if (selectedLayout == Prefs.LAYOUT_V2_1421H) {
-            Surface(
-                color = QuranColors.CardSubtle,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
+        // Panel status & unduhan paket penuh V2 1421H Madani (selalu tampil agar pengguna dapat mengunduh sebelum memilih)
+        Surface(
+            color = QuranColors.CardSubtle,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Status Madani Mushaf (1421H): $v2AvailablePages / ${QuranData.TOTAL_PAGES} halaman tersimpan offline",
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = QuranColors.TextPrimary
-                    )
-                    Text(
-                        text = "Setiap halaman yang dibuka otomatis tersimpan ke /sdcard/FihaQuran/v2_1421h/pages. Agar bacaan 100% instan tanpa loading per halaman, unduh paket lengkap 604 halaman (~50 MB) di bawah ini:",
-                        fontSize = 12.sp,
-                        color = QuranColors.TextSecondary
-                    )
+                Text(
+                    text = "Paket V2 1421H Madani: $v2AvailablePages / ${QuranData.TOTAL_PAGES} halaman" +
+                        if (isV2PackageComplete) " (Lengkap & Siap Dipilih)" else " (Belum Lengkap)",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (isV2PackageComplete) QuranColors.PrimaryAccent else QuranColors.TextPrimary
+                )
+                Text(
+                    text = if (isV2PackageComplete) {
+                        "Seluruh 604 halaman Mushaf Madinah 1421H sudah tersimpan offline di /sdcard/FihaQuran/v2_1421h/pages. Anda bebas memilih V2 1421H Madani kapan saja."
+                    } else {
+                        "Untuk memilih tipe halaman V2 1421H Madani, Anda harus mengunduh paket lengkap 604 halaman (~50 MB) terlebih dahulu. Setelah unduhan selesai, V2 1421H Madani akan otomatis diaktifkan."
+                    },
+                    fontSize = 12.sp,
+                    color = QuranColors.TextSecondary
+                )
 
-                    val isZipBusy = v2ZipState.phase == QpcV2PageRenderer.ZipPhase.DOWNLOADING ||
-                        v2ZipState.phase == QpcV2PageRenderer.ZipPhase.EXTRACTING
+                val isZipBusy = v2ZipState.phase == QpcV2PageRenderer.ZipPhase.DOWNLOADING ||
+                    v2ZipState.phase == QpcV2PageRenderer.ZipPhase.EXTRACTING
 
-                    if (!hasPermission) {
-                        Button(
-                            onClick = onRequestPermission,
-                            colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Izinkan Penyimpanan untuk Mushaf 1421H")
-                        }
-                    } else if (isZipBusy) {
-                        val label = if (v2ZipState.phase == QpcV2PageRenderer.ZipPhase.DOWNLOADING) {
-                            "Mengunduh Mushaf 1421H: ${formatMb(v2ZipState.done)}" +
-                                if (v2ZipState.total > 0) " / ${formatMb(v2ZipState.total)}" else ""
-                        } else {
-                            "Mengekstrak: ${v2ZipState.done} / ${v2ZipState.total} halaman"
-                        }
-                        Text(label, fontSize = 12.5.sp, color = QuranColors.PrimaryAccent)
-                        if (v2ZipState.total > 0) {
-                            LinearProgressIndicator(
-                                progress = {
-                                    (v2ZipState.done.toFloat() / v2ZipState.total.toFloat()).coerceIn(0f, 1f)
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                color = QuranColors.PrimaryAccent
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                modifier = Modifier.fillMaxWidth(),
-                                color = QuranColors.PrimaryAccent
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { QpcV2PageRenderer.cancelZipDownload() },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Batalkan Unduhan", color = QuranColors.TextPrimary)
-                        }
-                    } else if (v2AvailablePages < QuranData.TOTAL_PAGES) {
-                        Button(
-                            onClick = {
-                                QpcV2PageRenderer.startZipDownload()
-                                v2ZipState = QpcV2PageRenderer.zipState
+                if (!hasPermission) {
+                    Button(
+                        onClick = onRequestPermission,
+                        colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Izinkan Penyimpanan untuk Mengunduh Paket V2")
+                    }
+                } else if (isZipBusy) {
+                    val label = if (v2ZipState.phase == QpcV2PageRenderer.ZipPhase.DOWNLOADING) {
+                        "Mengunduh Paket V2 1421H: ${formatMb(v2ZipState.done)}" +
+                            if (v2ZipState.total > 0) " / ${formatMb(v2ZipState.total)}" else ""
+                    } else {
+                        "Mengekstrak Paket V2: ${v2ZipState.done} / ${v2ZipState.total} halaman"
+                    }
+                    Text(label, fontSize = 12.5.sp, color = QuranColors.PrimaryAccent)
+                    if (v2ZipState.total > 0) {
+                        LinearProgressIndicator(
+                            progress = {
+                                (v2ZipState.done.toFloat() / v2ZipState.total.toFloat()).coerceIn(0f, 1f)
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Unduh Semua 604 Halaman 1421H (~50 MB)", fontSize = 13.sp)
-                        }
+                            modifier = Modifier.fillMaxWidth(),
+                            color = QuranColors.PrimaryAccent
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = QuranColors.PrimaryAccent
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            pendingAutoSelectV2 = false
+                            QpcV2PageRenderer.cancelZipDownload()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Batalkan Unduhan", color = QuranColors.TextPrimary)
+                    }
+                } else if (!isV2PackageComplete) {
+                    if (v2ZipState.phase == QpcV2PageRenderer.ZipPhase.ERROR && v2ZipState.message.isNotBlank()) {
+                        Text(
+                            text = "Gagal: ${v2ZipState.message}",
+                            fontSize = 12.sp,
+                            color = Color(0xFFD32F2F)
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            pendingAutoSelectV2 = true
+                            QpcV2PageRenderer.startZipDownload()
+                            v2ZipState = QpcV2PageRenderer.zipState
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Unduh Paket V2 Full (604 Halaman • ~50 MB)", fontSize = 13.sp)
+                    }
+                } else if (selectedLayout != Prefs.LAYOUT_V2_1421H) {
+                    OutlinedButton(
+                        onClick = { onSelectLayout(Prefs.LAYOUT_V2_1421H) },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Aktifkan V2 1421H Madani Sekarang", fontSize = 13.sp, color = QuranColors.PrimaryAccent)
                     }
                 }
             }
@@ -1093,13 +1177,23 @@ private fun MushafLayoutSelectorSection(
             confirmButton = {
                 Button(
                     onClick = {
-                        onSelectLayout(zoomed)
                         zoomedPreviewEdition = null
+                        if (isV2) {
+                            trySelectV2OrPromptDownload()
+                        } else {
+                            onSelectLayout(Prefs.LAYOUT_CLASSIC)
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
                     shape = RoundedCornerShape(6.dp)
                 ) {
-                    Text(if (isV2) "Gunakan V2 1421H" else "Gunakan Classic")
+                    Text(
+                        when {
+                            !isV2 -> "Gunakan Classic"
+                            isV2PackageComplete -> "Gunakan V2 1421H"
+                            else -> "Unduh & Gunakan V2 1421H"
+                        }
+                    )
                 }
             },
             dismissButton = {
