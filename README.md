@@ -1,74 +1,78 @@
 # FihaQuran
 
-Aplikasi Al-Qur'an (Mushaf Madinah 604 halaman) untuk Android. Ditulis dengan Kotlin murni, **tanpa AndroidX/Compose**, jadi APK-nya sangat kecil.
+Aplikasi Al-Qur'an (**Mushaf Madinah 604 halaman, 15 baris standar hafalan**) untuk Android yang dirancang khusus untuk kenyamanan tilawah dan kemudahan para penghafal Al-Qur'an (*Huffaz*).
 
-Gambar halaman **tidak dimasukkan ke APK**. Saat pertama dibuka, aplikasi mengunduhnya ke:
+Gambar halaman dan data stabilo disimpan di penyimpanan publik:
 
-```
-/sdcard/FihaQuran/pages/page001.png ... page604.png
-```
-
-Folder ini tetap ada walau aplikasi di-uninstall, jadi tidak perlu unduh ulang.
-
-## Fitur
-- Baca per halaman: geser **ke kanan** untuk halaman berikutnya (arah baca mushaf)
-- Daftar Surah, Juz, dan Tanda (bookmark)
-- Otomatis lanjut dari halaman terakhir dibaca
-- Mode malam (warna dibalik)
-- Ketuk layar untuk menyembunyikan atau menampilkan bar (layar penuh)
-- Unduhan assets bisa dilanjutkan bila terputus
-
-## Cara pakai (lewat GitHub)
-
-### 1. Push ke GitHub
-Buat repo kosong `FihaQuran` di GitHub, lalu dari Termux:
-
-```bash
-cd ~/FihaQuran
-git init -b main
-git add .
-git commit -m "Initial FihaQuran"
-git remote add origin https://github.com/USERNAME/FihaQuran.git
-git push -u origin main
+```text
+/sdcard/FihaQuran/
+├── pages/          # Halaman Mushaf Madinah Classic (1405H) (page001.png ... page604.png)
+├── v2_1421h/pages/ # Halaman Mushaf Madinah V2 (1421H) (page001.png ... page604.png)
+└── highlights/     # Data coretan stabilo kuas organik per halaman
 ```
 
-### 2. Generate assets (sekali saja)
-Buka tab **Actions → Generate Quran Assets → Run workflow**.
-Workflow ini menjalankan generator [quran/quran.com-images](https://github.com/quran/quran.com-images), lalu membuat Release bertag `quran-assets` berisi `quran-pages.zip`.
+Folder ini **tetap aman walau aplikasi di-uninstall atau di-update**, sehingga tidak perlu mengunduh ulang halaman mushaf dan tanda stabilo hafalan tidak pernah hilang.
 
-### 3. Ambil APK
-Workflow **Build APK** jalan otomatis setiap kali ada push ke `main`. APK-nya ada di halaman run tersebut, bagian **Artifacts**.
-Kalau ingin APK masuk ke Release, buat tag:
+---
 
-```bash
-git tag v1.0.0 && git push origin v1.0.0
-```
+## 🌟 Keunggulan FihaQuran Dibanding Aplikasi Al-Qur'an Lain
 
-URL assets diisi otomatis sesuai nama repo (`github.com/<owner>/<repo>/releases/download/quran-assets/quran-pages.zip`).
+### 1. 🖌️ Stabilo Kuas Organik Sekali Sapu (*Single-Stroke Guided Brush*)
+- **Sekali Sapu Langsung Rapi:** Cukup sapu jari sekali saja pada potongan kalimat atau kata yang sulit/rawan lupa. Kuas otomatis meratakan tinggi dan jalurnya mengikuti baris kaligrafi mushaf dengan tekstur stabilo organik (4 pilihan warna: **Kuning, Hijau, Biru, Merah Muda**).
+- **Palet Kuas Melayang (*Floating Brush Pill*):** Palet stabilo berbentuk kapsul ramping 1 baris yang bisa digeser bebas dengan jari atau dipindah ke atas/bawah layar (`⇅`), sehingga tidak pernah menutupi baris ayat yang sedang dicoret.
 
-### 4. (Disarankan) Keystore tetap
-Tanpa keystore, APK ditandatangani *debug key* yang **berubah tiap build**, sehingga update harus uninstall dulu (assets di `/sdcard/FihaQuran` tetap aman). Supaya bisa update langsung:
+### 2. 🔍 Deteksi Otomatis Ayat Mirip (*Mutasyabihat*) Sesuai Frasa yang Distabilo
+- **100% Offline & Instan:** Begitu Anda menstabilo sebuah kalimat lalu mengetuk coretan tersebut, otomatis muncul daftar **Ayat Mirip (Mutasyabihat)** yang beririsan tepat dengan kata/frasa yang Anda tandai.
+- **Sorot Kata Merah & Loncat Halaman:** Kata-kata yang sama/mirip otomatis diberi **warna merah** di dalam teks Arab berfont *Amiri Quran*, lengkap dengan nama surat, nomor ayat, nomor halaman, dan tombol untuk langsung melompat ke halaman ayat yang mirip tersebut.
 
-```bash
-keytool -genkeypair -v -keystore fiha.jks -alias fiha -keyalg RSA -keysize 2048 -validity 10000
-base64 -w0 fiha.jks   # salin hasilnya
-```
+### 3. 📖 Dua Pilihan Edisi Mushaf Madinah Resmi (Classic 1405H & V2 1421H)
+- **Classic (1405H):** Mushaf Madinah klasik yang sangat familiar bagi para penghafal.
+- **V2 1421H Madani (KFGQPC):** Cetakan baru Kompleks Percetakan Al-Qur'an Raja Fahd dengan **bingkai kepala surah hijau zamrud (`#004D40`)** dan **lingkaran nomor ayat hijau sage (`#E0F2F1`)** yang sejuk di mata, lengkap dengan pratinjau perbandingan langsung (Halaman 604) dan konfirmasi unduh paket penuh.
 
-Lalu isi di **Settings → Secrets and variables → Actions**: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
+### 4. 📄 Efek Membalik Kertas 3D (*Interactive 3D Page Curl*) Bebas Jitter
+- Sensasi membuka lembaran mushaf fisik dengan lipatan kertas 3D dan bayangan dinamis yang mengikuti jari secara *real-time*.
+- Tersedia juga tombol cepat di bar atas pembaca untuk berganti ke **Mode Geser Standar (*Swipe*)**.
 
-## Assets manual (alternatif)
-Kalau generator gagal, salin 604 gambar halaman mushaf apa saja ke `/sdcard/FihaQuran/pages/` dengan nama `page001.png` – `page604.png`, lalu tekan **Cek ulang** di aplikasi.
-Bisa juga upload zip sendiri ke Release `quran-assets` dengan nama `quran-pages.zip`. Nama file di dalam zip boleh apa saja asal mengandung nomor halaman, misalnya `1.png` atau `page_001.png`.
+### 5. 🔢 Penomoran Halaman Khusus Penghafal (*1–20 per Juz*)
+- Di bagian bawah setiap halaman mushaf, selain menampilkan nomor halaman total (`١` – `٦٠٤`), FihaQuran juga menampilkan **urutan halaman di dalam Juz (`١ / ٢٠` s.d. `٢٠ / ٢٠`)**, dengan Surat Al-Fatihah (Hal. 1) sebagai `٠ / ٢٠` sehingga halaman Juz 1 (Al-Baqarah hal. 2–21) pas bernomor `1–20` seperti mushaf pojok standar tahfiz.
 
-## Struktur
-```
+### 6. 🌙 Mode Malam (*Dark Mode*) Penuh & Seragam
+- Mode gelap menyeluruh mulai dari daftar Surat, Juz', Penanda, halaman Pengaturan, Popup Mutasyabihat, hingga lembar halaman Mushaf agar mata tidak cepat lelah saat membaca di tempat redup.
+
+### 7. ⚡ Ringan, 100% Gratis, Tanpa Iklan & Bisa Update Sendiri
+- **Buka Instan (`0 ms`):** Tanpa *splash screen* lama, tanpa iklan, tanpa pelacak, dan tanpa perlu login akun.
+- **In-App Updater Otomatis:** Mengecek pembaruan langsung dari GitHub Release di latar belakang, menampilkan *Changelog* Bahasa Indonesia, serta mengunduh dan menginstal pembaruan APK langsung dari dalam aplikasi.
+
+---
+
+## 📦 Unduh APK
+
+APK rilis terbaru dapat diunduh langsung melalui halaman **[GitHub Releases](https://github.com/mundiah-art/FihaQuran/releases/latest)**.
+
+---
+
+## 🗂️ Struktur Proyek
+
+```text
 app/src/main/java/com/fiha/quran/
-├── MainActivity.kt     # izin penyimpanan + unduh assets
-├── ReaderActivity.kt   # pembaca halaman
-├── IndexActivity.kt    # daftar Surah / Juz / Tanda
-├── AssetDownloader.kt  # unduh (resume) + ekstrak zip
-├── Storage.kt          # path /sdcard/FihaQuran
-├── QuranData.kt        # nama surah, halaman awal surah & juz
-├── Prefs.kt            # halaman terakhir, mode malam, tanda
-└── Ui.kt
+├── MainActivity.kt         # Daftar Surat, Juz', Penanda & Stabilo, Pencarian, In-App Update
+├── ReaderActivity.kt       # Layar pembaca mushaf, mode stabilo kuas, & navigasi halaman
+├── PageCurlReader.kt       # Engine animasi lipatan kertas 3D (Interactive Page Curl)
+├── QpcV2PageRenderer.kt    # Renderer & pengunduh paket penuh Mushaf Madinah V2 (1421H)
+├── HighlightManager.kt     # Engine stabilo kuas organik & penyimpanan coretan
+├── StrokeVerseMapper.kt    # Pemetaan posisi coretan stabilo ke baris, kata, dan ayat
+├── MutashabihatEngine.kt   # Pencarian & pencocokan frasa ayat mirip (Mutasyabihat) offline
+├── QuranTextRepository.kt  # Repositori teks Al-Qur'an Utsmani & pemetaan halaman/ayat
+├── StrokeInfoUi.kt         # Bottom Sheet detail ayat yang distabilo & daftar Mutasyabihat
+├── SettingsActivity.kt     # Pengaturan pembaca, pemilih tipe halaman (Classic / V2), & profil
+├── AssetDownloader.kt      # Pengunduh (mendukung resume) + ekstraktor zip halaman mushaf
+├── AppUpdater.kt           # Pemeriksa & penginstal update otomatis dari GitHub Releases
+├── Storage.kt              # Manajemen path penyimpanan publik /sdcard/FihaQuran
+├── QuranData.kt            # Data 114 Surah & 30 Juz beserta halaman awalnya
+└── Prefs.kt                # Penyimpanan preferensi halaman terakhir, mode malam, & penanda
 ```
+
+---
+
+## 👨‍💻 Pembuat Aplikasi
+**M. Maimun Murod** — Pengembang FihaQuran
