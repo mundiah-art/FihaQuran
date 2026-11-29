@@ -882,35 +882,44 @@ private fun MushafLayoutSelectorSection(
     var zoomedPreviewEdition by remember { mutableStateOf<String?>(null) }
     var v2ZipState by remember { mutableStateOf(QpcV2PageRenderer.zipState) }
     var pendingAutoSelectV2 by remember { mutableStateOf(false) }
+    var showV2DownloadConfirmDialog by remember { mutableStateOf(false) }
     val isV2PackageComplete = hasPermission && v2AvailablePages >= QuranData.TOTAL_PAGES
+
+    fun startV2FullDownloadAndAutoSelect() {
+        if (!hasPermission) {
+            Toast.makeText(
+                context,
+                "Izinkan penyimpanan terlebih dahulu untuk mengunduh paket V2 Madani",
+                Toast.LENGTH_LONG
+            ).show()
+            onRequestPermission()
+            return
+        }
+        pendingAutoSelectV2 = true
+        if (!QpcV2PageRenderer.isZipRunning) {
+            QpcV2PageRenderer.startZipDownload()
+            v2ZipState = QpcV2PageRenderer.zipState
+        } else {
+            Toast.makeText(
+                context,
+                "Sedang mengunduh paket V2 1421H Madani, mohon tunggu hingga selesai…",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 
     fun trySelectV2OrPromptDownload() {
         if (isV2PackageComplete) {
             onSelectLayout(Prefs.LAYOUT_V2_1421H)
-        } else if (!hasPermission) {
+        } else if (QpcV2PageRenderer.isZipRunning) {
+            pendingAutoSelectV2 = true
             Toast.makeText(
                 context,
-                "Izinkan penyimpanan lalu unduh paket V2 1421H lengkap (604 halaman) terlebih dahulu",
-                Toast.LENGTH_LONG
+                "Sedang mengunduh paket V2 1421H Madani, mohon tunggu hingga selesai…",
+                Toast.LENGTH_SHORT
             ).show()
-            onRequestPermission()
         } else {
-            pendingAutoSelectV2 = true
-            if (!QpcV2PageRenderer.isZipRunning) {
-                Toast.makeText(
-                    context,
-                    "Mengunduh paket penuh V2 1421H Madani (604 halaman) terlebih dahulu…",
-                    Toast.LENGTH_LONG
-                ).show()
-                QpcV2PageRenderer.startZipDownload()
-                v2ZipState = QpcV2PageRenderer.zipState
-            } else {
-                Toast.makeText(
-                    context,
-                    "Sedang mengunduh paket V2 1421H Madani, mohon tunggu hingga selesai…",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
+            showV2DownloadConfirmDialog = true
         }
     }
 
@@ -1118,6 +1127,64 @@ private fun MushafLayoutSelectorSection(
                 }
             }
         }
+    }
+
+    // Dialog Konfirmasi Unduh Paket V2 Madani ketika pengguna memilih V2 1421H Madani namun paket belum diunduh
+    if (showV2DownloadConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showV2DownloadConfirmDialog = false },
+            containerColor = QuranColors.SurfacePrimary,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Outlined.CloudDownload,
+                        contentDescription = null,
+                        tint = QuranColors.PrimaryAccent
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Unduh Paket V2 Madani?",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = QuranColors.TextPrimary
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Untuk menggunakan tipe halaman V2 1421H Madani, Anda harus mengunduh paket lengkap 604 halaman (~50 MB) terlebih dahulu.",
+                        fontSize = 14.sp,
+                        color = QuranColors.TextPrimary
+                    )
+                    Text(
+                        text = "Mau unduh paket V2 Madani sekarang? Setelah unduhan selesai, tampilan V2 1421H Madani akan otomatis diaktifkan.",
+                        fontSize = 13.sp,
+                        color = QuranColors.TextSecondary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showV2DownloadConfirmDialog = false
+                        startV2FullDownloadAndAutoSelect()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text("Ya, Unduh Sekarang")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showV2DownloadConfirmDialog = false }) {
+                    Text("BATAL", color = QuranColors.TextSecondary)
+                }
+            }
+        )
     }
 
     // Dialog Perbesar (Zoom) Contoh Halaman 604 (Al-Ikhlas & Al-Falaq)

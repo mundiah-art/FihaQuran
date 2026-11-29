@@ -109,7 +109,7 @@ object AppUpdater {
                     tagName = tagName,
                     versionName = cleanRemoteVer.ifEmpty { tagName },
                     title = rawTitle.takeIf { it.isNotBlank() && it != "null" } ?: "FihaQuran $tagName",
-                    changelog = rawBody.takeIf { it.isNotBlank() && it != "null" } ?: "Pembaruan FihaQuran $tagName",
+                    changelog = formatReleaseChangelog(tagName, rawBody),
                     apkDownloadUrl = apkAssetJson.optString("browser_download_url", ""),
                     apkSizeBytes = apkAssetJson.optLong("size", 0L),
                     isNewer = isNewer
@@ -244,6 +244,40 @@ object AppUpdater {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(installIntent)
+    }
+
+    /**
+     * Membersihkan teks markdown rilis GitHub dan menyediakan catatan rilis Bahasa Indonesia
+     * yang lengkap jika body di GitHub hanya berisi link compare otomatis ("Full Changelog: ...").
+     */
+    private fun formatReleaseChangelog(tagName: String, rawBody: String): String {
+        val cleaned = rawBody
+            .replace("\r\n", "\n")
+            .lines()
+            .filterNot { it.trim().startsWith("**Full Changelog**:") || it.trim().startsWith("Full Changelog:") }
+            .joinToString("\n") { line ->
+                line.trimStart()
+                    .removePrefix("### ")
+                    .removePrefix("## ")
+                    .removePrefix("# ")
+                    .replace("**", "")
+                    .replace("`", "")
+            }
+            .trim()
+
+        if (cleaned.isNotBlank() && cleaned != "null") {
+            return cleaned
+        }
+
+        return when (tagName.removePrefix("v").removePrefix("V")) {
+            "1.6.1", "1.6.0" ->
+                "• Pilihan Tipe Halaman Mushaf: Classic (1405H) & V2 1421H Madani (KFGQPC) dengan pratinjau Hal. 604.\n" +
+                    "• Ornamen kepala surah hijau zamrud & penanda nomor ayat hijau sage resmi 1421H.\n" +
+                    "• Dialog konfirmasi \"Mau unduh paket V2 Madani?\" untuk mengunduh paket penuh 604 halaman (~50 MB) sebelum mengaktifkan V2 Madani.\n" +
+                    "• Perbaikan deteksi kata stabilo & pencocokan ayat mirip (Mutasyabihat).\n" +
+                    "• Buka aplikasi jauh lebih cepat tanpa lag penyimpanan."
+            else -> "Pembaruan FihaQuran $tagName"
+        }
     }
 
     /** Membandingkan 2 versi semver seperti "1.3.0" vs "1.2.0". */
