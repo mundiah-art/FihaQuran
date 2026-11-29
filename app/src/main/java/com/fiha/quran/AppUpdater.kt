@@ -102,13 +102,14 @@ object AppUpdater {
                 val cleanLocalVer = currentVersionName.removePrefix("v").removePrefix("V").trim()
                 val isNewer = compareSemVer(cleanRemoteVer, cleanLocalVer) > 0
 
+                val rawTitle = if (latestReleaseJson.isNull("name")) "" else latestReleaseJson.optString("name", "")
+                val rawBody = if (latestReleaseJson.isNull("body")) "" else latestReleaseJson.optString("body", "")
+
                 val info = ReleaseInfo(
                     tagName = tagName,
                     versionName = cleanRemoteVer.ifEmpty { tagName },
-                    title = latestReleaseJson.optString("name", tagName).ifBlank { "FihaQuran $tagName" },
-                    changelog = latestReleaseJson.optString("body", "").ifBlank {
-                        "Pembaruan FihaQuran $tagName"
-                    },
+                    title = rawTitle.takeIf { it.isNotBlank() && it != "null" } ?: "FihaQuran $tagName",
+                    changelog = rawBody.takeIf { it.isNotBlank() && it != "null" } ?: "Pembaruan FihaQuran $tagName",
                     apkDownloadUrl = apkAssetJson.optString("browser_download_url", ""),
                     apkSizeBytes = apkAssetJson.optLong("size", 0L),
                     isNewer = isNewer
