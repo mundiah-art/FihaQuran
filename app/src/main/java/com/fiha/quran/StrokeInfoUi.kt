@@ -149,7 +149,7 @@ fun StrokeInfoSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color.White
+        containerColor = QuranColors.SurfacePrimary
     ) {
         Column(
             modifier = Modifier
@@ -279,11 +279,14 @@ private fun ReadyContent(
             fontFamily = MushafArabicFontFamily,
             fontSize = 23.sp,
             lineHeight = 44.sp,
-            color = Color(0xFFC62828),
+            color = if (QuranColors.isDark) Color(0xFFFF8A80) else Color(0xFFC62828),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 8.dp)
-                .background(Color(0xFFFFF9C4), RoundedCornerShape(8.dp))
+                .background(
+                    if (QuranColors.isDark) Color(0xFF2C2612) else Color(0xFFFFF9C4),
+                    RoundedCornerShape(8.dp)
+                )
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         )
     }
@@ -344,8 +347,8 @@ private fun ReadyContent(
                     if (w.matched) {
                         withStyle(
                             SpanStyle(
-                                color = Color(0xFFD32F2F),
-                                background = Color(0xFFFFF59D),
+                                color = if (QuranColors.isDark) Color(0xFFFF8A80) else Color(0xFFD32F2F),
+                                background = if (QuranColors.isDark) Color(0xFF3E3516) else Color(0xFFFFF59D),
                                 fontWeight = FontWeight.Bold
                             )
                         ) {
@@ -354,7 +357,7 @@ private fun ReadyContent(
                     } else {
                         withStyle(
                             SpanStyle(
-                                color = Color(0xFF424242)
+                                color = QuranColors.TextPrimary
                             )
                         ) {
                             append(w.text)
@@ -366,7 +369,7 @@ private fun ReadyContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 5.dp)
-                    .background(Color(0xFFF5F7F9), RoundedCornerShape(10.dp))
+                    .background(QuranColors.CardSubtle, RoundedCornerShape(10.dp))
                     .clickable { onOpenPage(match.verse.page) }
                     .padding(12.dp)
             ) {

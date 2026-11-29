@@ -411,6 +411,7 @@ private fun ReaderScreen(
                     onClick = {
                         nightMode = !nightMode
                         prefs.nightMode = nightMode
+                        QuranColors.isDark = nightMode
                     }
                 ) {
                     Icon(

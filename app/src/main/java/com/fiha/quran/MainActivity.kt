@@ -45,7 +45,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Numbers
 import androidx.compose.material.icons.outlined.Settings
@@ -96,17 +98,31 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 // ============================================================================
-// 1. DESIGN SYSTEM & COLOR TOKENS
+// 1. DESIGN SYSTEM & COLOR TOKENS (Responsif Mode Siang & Mode Malam)
 // ============================================================================
 object QuranColors {
-    val SurfacePrimary = Color(0xFFFFFFFF)
-    val SectionHeader = Color(0xFFCFD8DC)
-    val PrimaryAccent = Color(0xFF1976D2)
-    val InactiveTabText = Color(0xFF78909C)
-    val TextPrimary = Color(0xFF212121)
-    val TextSecondary = Color(0xFF757575)
-    val IconTint = Color(0xFF424242)
-    val DividerColor = Color(0xFFE0E0E0)
+    var isDark by mutableStateOf(false)
+
+    val SurfacePrimary: Color
+        get() = if (isDark) Color(0xFF121212) else Color(0xFFFFFFFF)
+    val SectionHeader: Color
+        get() = if (isDark) Color(0xFF1E2429) else Color(0xFFCFD8DC)
+    val PrimaryAccent: Color
+        get() = if (isDark) Color(0xFF64B5F6) else Color(0xFF1976D2)
+    val InactiveTabText: Color
+        get() = if (isDark) Color(0xFF90A4AE) else Color(0xFF78909C)
+    val TextPrimary: Color
+        get() = if (isDark) Color(0xFFECEFF1) else Color(0xFF212121)
+    val TextSecondary: Color
+        get() = if (isDark) Color(0xFFB0BEC5) else Color(0xFF757575)
+    val IconTint: Color
+        get() = if (isDark) Color(0xFFCFD8DC) else Color(0xFF424242)
+    val DividerColor: Color
+        get() = if (isDark) Color(0xFF263238) else Color(0xFFE0E0E0)
+    val BannerBackground: Color
+        get() = if (isDark) Color(0xFF1A2733) else Color(0xFFE3F2FD)
+    val CardSubtle: Color
+        get() = if (isDark) Color(0xFF1C2024) else Color(0xFFF5F7F9)
 }
 
 class MainActivity : ComponentActivity(), AssetDownloader.Listener {
@@ -117,6 +133,7 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
     private var availablePages by mutableIntStateOf(0)
     private var downloadState by mutableStateOf(AssetDownloader.state)
     private var lastReadPage by mutableIntStateOf(1)
+    private var nightMode by mutableStateOf(false)
     private var bookmarks by mutableStateOf<List<Int>>(emptyList())
     private var highlightedPages by mutableStateOf<List<Pair<Int, Int>>>(emptyList())
     private var updateState by mutableStateOf(AppUpdater.UpdateState())
@@ -127,6 +144,17 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
         prefs = Prefs(this)
         refreshState()
 
+        // Auto-check update secara senyap di latar belakang ketika aplikasi dibuka (tanpa Toast).
+        // Dialog update hanya otomatis tampil jika benar-benar ada versi baru di GitHub Release.
+        if (savedInstanceState == null) {
+            AppUpdater.checkForUpdates(BuildConfig.VERSION_NAME) { st ->
+                updateState = st
+                if (st.status == AppUpdater.Status.AVAILABLE) {
+                    showUpdateDialog = true
+                }
+            }
+        }
+
         setContent {
             MaterialTheme {
                 QuranMainScreen(
@@ -135,6 +163,7 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
                     availablePages = availablePages,
                     downloadState = downloadState,
                     lastReadPage = lastReadPage,
+                    nightMode = nightMode,
                     bookmarks = bookmarks,
                     highlightedPages = highlightedPages,
                     updateState = updateState,
@@ -143,6 +172,12 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
                     onStartDownload = { startAssetDownload() },
                     onCancelDownload = { AssetDownloader.cancel() },
                     onOpenPage = { page -> openReaderPage(page) },
+                    onToggleNightMode = {
+                        val next = !nightMode
+                        prefs.nightMode = next
+                        nightMode = next
+                        QuranColors.isDark = next
+                    },
                     onOpenSettings = {
                         startActivity(Intent(this, SettingsActivity::class.java))
                     },
@@ -214,6 +249,8 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
         }
         downloadState = AssetDownloader.state
         lastReadPage = prefs.lastPage
+        nightMode = prefs.nightMode
+        QuranColors.isDark = nightMode
         bookmarks = prefs.bookmarks()
     }
 
@@ -276,6 +313,7 @@ fun QuranMainScreen(
     availablePages: Int = QuranData.TOTAL_PAGES,
     downloadState: AssetDownloader.State = AssetDownloader.State(),
     lastReadPage: Int = 1,
+    nightMode: Boolean = false,
     bookmarks: List<Int> = emptyList(),
     highlightedPages: List<Pair<Int, Int>> = emptyList(),
     updateState: AppUpdater.UpdateState = AppUpdater.UpdateState(),
@@ -284,6 +322,7 @@ fun QuranMainScreen(
     onStartDownload: () -> Unit = {},
     onCancelDownload: () -> Unit = {},
     onOpenPage: (Int) -> Unit = {},
+    onToggleNightMode: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onRemoveBookmark: (Int) -> Unit = {},
     onRemoveHighlightedPage: (Int) -> Unit = {},
@@ -322,28 +361,52 @@ fun QuranMainScreen(
                         },
                         actions = {
                             // 1. Open Book icon - Last Read
-                            IconButton(onClick = { onOpenPage(lastReadPage) }) {
+                            IconButton(
+                                onClick = { onOpenPage(lastReadPage) },
+                                modifier = Modifier.size(40.dp)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Outlined.MenuBook,
                                     contentDescription = "Terakhir Dibaca (Hal. $lastReadPage)",
-                                    tint = QuranColors.IconTint
+                                    tint = QuranColors.IconTint,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
-                            // 2. Search icon - Search
-                            IconButton(onClick = { isSearching = true }) {
+                            // 2. Dark / Light Theme toggle icon (Minimalis di samping ikon pencarian)
+                            IconButton(
+                                onClick = onToggleNightMode,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (nightMode) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                                    contentDescription = if (nightMode) "Mode Terang" else "Mode Gelap",
+                                    tint = if (nightMode) Color(0xFFFFD54F) else QuranColors.IconTint,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            // 3. Search icon - Search
+                            IconButton(
+                                onClick = { isSearching = true },
+                                modifier = Modifier.size(40.dp)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.Search,
                                     contentDescription = "Cari Surat / Halaman",
-                                    tint = QuranColors.IconTint
+                                    tint = QuranColors.IconTint,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
-                            // 3. Overflow icon - Menu (Titik 3 Pojok)
+                            // 4. Overflow icon - Menu (Titik 3 Pojok)
                             Box {
-                                IconButton(onClick = { showOverflowMenu = true }) {
+                                IconButton(
+                                    onClick = { showOverflowMenu = true },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
                                     Icon(
                                         imageVector = Icons.Default.MoreVert,
                                         contentDescription = "Menu",
-                                        tint = QuranColors.IconTint
+                                        tint = QuranColors.IconTint,
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
                                 DropdownMenu(
@@ -697,7 +760,7 @@ fun AppUpdateDialog(
                                 color = QuranColors.TextPrimary
                             )
                             Surface(
-                                color = Color(0xFFF5F7F9),
+                                color = QuranColors.CardSubtle,
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1327,7 +1390,7 @@ private fun AssetSetupBanner(
     onCancelDownload: () -> Unit
 ) {
     Surface(
-        color = Color(0xFFE3F2FD),
+        color = QuranColors.BannerBackground,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(

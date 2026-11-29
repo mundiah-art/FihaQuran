@@ -117,6 +117,7 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
                     onToggleNightMode = { enabled ->
                         prefs.nightMode = enabled
                         nightMode = enabled
+                        QuranColors.isDark = enabled
                     },
                     onCheckUpdates = {
                         showUpdateDialog = true
@@ -183,6 +184,7 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
     private fun refreshState() {
         pageCurlEnabled = prefs.pageCurlEnabled
         nightMode = prefs.nightMode
+        QuranColors.isDark = nightMode
         hasPermission = Storage.hasPermission(this)
         availablePages = if (hasPermission) Storage.availableCount() else 0
         highlightedPagesCount = if (hasPermission) HighlightManager.listHighlightedPages().size else 0
@@ -527,7 +529,7 @@ private fun FullScreenSettingsView(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
-                            .background( Color(0xFFE3F2FD)),
+                            .background(QuranColors.BannerBackground),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -546,7 +548,7 @@ private fun FullScreenSettingsView(
                             color = QuranColors.TextPrimary
                         )
                         Text(
-                            text = "Pengembang FihaQuran • Hubungi atau dukung melalui platform di bawah ini:",
+                            text = "Pengembang FihaQuran • Hubungi melalui platform di bawah ini:",
                             fontSize = 12.5.sp,
                             color = QuranColors.TextSecondary,
                             modifier = Modifier.padding(top = 2.dp)
@@ -554,38 +556,27 @@ private fun FullScreenSettingsView(
                     }
                 }
 
-                // 3 Tombol Logo Platform (Tanpa menampilkan URL mentah atau nomor langsung)
+                // 2 Tombol Logo Platform: Facebook & WhatsApp
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // 1. Logo Saweria
-                    PlatformLogoCard(
-                        label = "Saweria",
-                        borderColor = Color(0xFFF9A825),
-                        bgColor = Color(0xFFFFFDE7),
-                        modifier = Modifier.weight(1f),
-                        onClick = { onOpenExternalUrl("https://saweria.co/mailadut") }
-                    ) {
-                        SaweriaLogoIcon(modifier = Modifier.size(32.dp))
-                    }
-
-                    // 2. Logo Facebook
+                    // 1. Logo Facebook
                     PlatformLogoCard(
                         label = "Facebook",
                         borderColor = Color(0xFF1877F2),
-                        bgColor = Color(0xFFEFF6FF),
+                        bgColor = if (QuranColors.isDark) Color(0xFF162235) else Color(0xFFEFF6FF),
                         modifier = Modifier.weight(1f),
                         onClick = { onOpenExternalUrl("https://www.facebook.com/share/1A4M33pJ25/") }
                     ) {
                         FacebookLogoIcon(modifier = Modifier.size(32.dp))
                     }
 
-                    // 3. Logo WhatsApp
+                    // 2. Logo WhatsApp
                     PlatformLogoCard(
                         label = "WhatsApp",
                         borderColor = Color(0xFF25D366),
-                        bgColor = Color(0xFFE8F8EE),
+                        bgColor = if (QuranColors.isDark) Color(0xFF142A1E) else Color(0xFFE8F8EE),
                         modifier = Modifier.weight(1f),
                         onClick = { onOpenExternalUrl("https://wa.me/6281331990503") }
                     ) {
@@ -676,39 +667,6 @@ private fun PlatformLogoCard(
                 textAlign = TextAlign.Center
             )
         }
-    }
-}
-
-@Composable
-private fun SaweriaLogoIcon(modifier: Modifier = Modifier) {
-    // Logo khas Saweria: Lencana bulat kuning keemasan dengan ikon koin/hati dukungan
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        // Lingkaran dasar kuning emas Saweria
-        drawCircle(
-            color = Color(0xFFFAB005),
-            radius = w * 0.48f,
-            center = Offset(w * 0.5f, h * 0.5f)
-        )
-        // Lingkaran aksen dalam
-        drawCircle(
-            color = Color(0xFFFFD43B),
-            radius = w * 0.37f,
-            center = Offset(w * 0.5f, h * 0.5f)
-        )
-        // Huruf 'S' koin Saweria bergaya tebal di tengah
-        val sPath = Path().apply {
-            moveTo(w * 0.61f, h * 0.35f)
-            cubicTo(w * 0.55f, h * 0.27f, w * 0.37f, h * 0.28f, w * 0.37f, h * 0.39f)
-            cubicTo(w * 0.37f, h * 0.50f, w * 0.63f, h * 0.49f, w * 0.63f, h * 0.61f)
-            cubicTo(w * 0.63f, h * 0.72f, w * 0.44f, h * 0.73f, w * 0.38f, h * 0.64f)
-        }
-        drawPath(
-            path = sPath,
-            color = Color(0xFF212529),
-            style = Stroke(width = w * 0.105f, cap = StrokeCap.Round)
-        )
     }
 }
 
