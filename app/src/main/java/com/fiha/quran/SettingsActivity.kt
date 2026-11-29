@@ -859,7 +859,6 @@ private fun MushafLayoutSelectorSection(
     onRequestPermission: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     val classicBitmap by produceState<Bitmap?>(initialValue = null) {
         value = QpcV2PageRenderer.loadClassicPreview604(context)
@@ -869,9 +868,22 @@ private fun MushafLayoutSelectorSection(
     }
 
     var zoomedPreviewEdition by remember { mutableStateOf<String?>(null) }
-    var isBatchRunning by remember { mutableStateOf(QpcV2PageRenderer.isBatchDownloading.get()) }
-    var batchDone by remember { mutableIntStateOf(QpcV2PageRenderer.batchDoneCount) }
-    var batchTotal by remember { mutableIntStateOf(QpcV2PageRenderer.batchTotalCount) }
+    var v2ZipState by remember { mutableStateOf(QpcV2PageRenderer.zipState) }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val listener = QpcV2PageRenderer.ZipListener { st ->
+            v2ZipState = st
+            if (st.phase == QpcV2PageRenderer.ZipPhase.DONE || st.phase == QpcV2PageRenderer.ZipPhase.ERROR) {
+                onRefreshV2Count()
+            }
+        }
+        QpcV2PageRenderer.zipListener = listener
+        onDispose {
+            if (QpcV2PageRenderer.zipListener === listener) {
+                QpcV2PageRenderer.zipListener = null
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -880,7 +892,7 @@ private fun MushafLayoutSelectorSection(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "Pilih gaya khat & tata letak Mushaf Madinah. Contoh di bawah adalah Halaman 604 (Surat Al-Ikhlas, Al-Falaq, dan An-Nas). Ketuk kartu untuk memilih, atau ketuk ikon kaca pembesar untuk melihat detail huruf.",
+            text = "Pilih gaya khat & tata letak Mushaf Madinah. Contoh di bawah adalah Surat Al-Ikhlas & Al-Falaq (Halaman 604). Ketuk kartu untuk memilih, atau ketuk gambar untuk memperbesar.",
             fontSize = 13.sp,
             color = QuranColors.TextSecondary
         )
@@ -889,10 +901,10 @@ private fun MushafLayoutSelectorSection(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Pilihan 1: Classic
+            // Pilihan 1: Classic (1405H)
             LayoutPreviewOptionCard(
                 title = "Classic",
-                subtitle = "Mushaf Madinah Klasik (Default)",
+                subtitle = "Madani Mushaf Klasik (1405H)",
                 isSelected = selectedLayout == Prefs.LAYOUT_CLASSIC,
                 bitmap = classicBitmap,
                 nightMode = nightMode,
@@ -901,10 +913,10 @@ private fun MushafLayoutSelectorSection(
                 onZoom = { zoomedPreviewEdition = Prefs.LAYOUT_CLASSIC }
             )
 
-            // Pilihan 2: V2 1421H Madani
+            // Pilihan 2: Madani Mushaf (1421H)
             LayoutPreviewOptionCard(
                 title = "V2 1421H Madani",
-                subtitle = "KFGQPC V2 Font (Cetakan 1421H)",
+                subtitle = "The 1421 new Madani script (KFGQPC)",
                 isSelected = selectedLayout == Prefs.LAYOUT_V2_1421H,
                 bitmap = v2Bitmap,
                 nightMode = nightMode,
@@ -932,14 +944,14 @@ private fun MushafLayoutSelectorSection(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Coba Buka Hal. 604 (${if (selectedLayout == Prefs.LAYOUT_V2_1421H) "V2 1421H" else "Classic"})",
+                    text = "Coba Buka Hal. 604 (${if (selectedLayout == Prefs.LAYOUT_V2_1421H) "Madani 1421H" else "Classic"})",
                     fontSize = 13.sp,
                     color = QuranColors.PrimaryAccent
                 )
             }
         }
 
-        // Info & unduh offline penuh khusus jika V2 1421H Madani dipilih
+        // Info & unduh ZIP penuh khusus jika V2 1421H Madani dipilih
         if (selectedLayout == Prefs.LAYOUT_V2_1421H) {
             Surface(
                 color = QuranColors.CardSubtle,
@@ -953,16 +965,19 @@ private fun MushafLayoutSelectorSection(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Status KFGQPC V2 (1421H Madani): $v2AvailablePages / ${QuranData.TOTAL_PAGES} halaman tersimpan offline",
+                        text = "Status Madani Mushaf (1421H): $v2AvailablePages / ${QuranData.TOTAL_PAGES} halaman tersimpan offline",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = QuranColors.TextPrimary
                     )
                     Text(
-                        text = "Setiap halaman yang Anda buka akan otomatis diunduh & dirender dari font QPC V2 ke /sdcard/FihaQuran/v2_1421h. Anda juga bisa mengunduh seluruh 604 halaman sekaligus untuk penggunaan 100% offline:",
+                        text = "Setiap halaman yang dibuka otomatis tersimpan ke /sdcard/FihaQuran/v2_1421h/pages. Agar bacaan 100% instan tanpa loading per halaman, unduh paket lengkap 604 halaman (~50 MB) di bawah ini:",
                         fontSize = 12.sp,
                         color = QuranColors.TextSecondary
                     )
+
+                    val isZipBusy = v2ZipState.phase == QpcV2PageRenderer.ZipPhase.DOWNLOADING ||
+                        v2ZipState.phase == QpcV2PageRenderer.ZipPhase.EXTRACTING
 
                     if (!hasPermission) {
                         Button(
@@ -971,43 +986,41 @@ private fun MushafLayoutSelectorSection(
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Izinkan Penyimpanan untuk Cache V2 Offline")
+                            Text("Izinkan Penyimpanan untuk Mushaf 1421H")
                         }
-                    } else if (isBatchRunning) {
-                        Text(
-                            text = "Merender halaman V2 (1421H): $batchDone / $batchTotal",
-                            fontSize = 12.5.sp,
-                            color = QuranColors.PrimaryAccent
-                        )
-                        LinearProgressIndicator(
-                            progress = {
-                                if (batchTotal > 0) (batchDone.toFloat() / batchTotal).coerceIn(0f, 1f) else 0f
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = QuranColors.PrimaryAccent
-                        )
+                    } else if (isZipBusy) {
+                        val label = if (v2ZipState.phase == QpcV2PageRenderer.ZipPhase.DOWNLOADING) {
+                            "Mengunduh Mushaf 1421H: ${formatMb(v2ZipState.done)}" +
+                                if (v2ZipState.total > 0) " / ${formatMb(v2ZipState.total)}" else ""
+                        } else {
+                            "Mengekstrak: ${v2ZipState.done} / ${v2ZipState.total} halaman"
+                        }
+                        Text(label, fontSize = 12.5.sp, color = QuranColors.PrimaryAccent)
+                        if (v2ZipState.total > 0) {
+                            LinearProgressIndicator(
+                                progress = {
+                                    (v2ZipState.done.toFloat() / v2ZipState.total.toFloat()).coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = QuranColors.PrimaryAccent
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = QuranColors.PrimaryAccent
+                            )
+                        }
                         OutlinedButton(
-                            onClick = {
-                                QpcV2PageRenderer.cancelBatchDownload()
-                                isBatchRunning = false
-                                onRefreshV2Count()
-                            },
+                            onClick = { QpcV2PageRenderer.cancelZipDownload() },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Hentikan", color = QuranColors.TextPrimary)
+                            Text("Batalkan Unduhan", color = QuranColors.TextPrimary)
                         }
                     } else if (v2AvailablePages < QuranData.TOTAL_PAGES) {
                         Button(
                             onClick = {
-                                isBatchRunning = true
-                                scope.launch {
-                                    QpcV2PageRenderer.downloadAllV2Pages(context) { d, t ->
-                                        batchDone = d
-                                        batchTotal = t
-                                    }
-                                    isBatchRunning = false
-                                    onRefreshV2Count()
-                                }
+                                QpcV2PageRenderer.startZipDownload()
+                                v2ZipState = QpcV2PageRenderer.zipState
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
                             shape = RoundedCornerShape(8.dp),
@@ -1015,7 +1028,7 @@ private fun MushafLayoutSelectorSection(
                         ) {
                             Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Unduh Semua 604 Halaman V2 (1421H Madani)", fontSize = 13.sp)
+                            Text("Unduh Semua 604 Halaman 1421H (~50 MB)", fontSize = 13.sp)
                         }
                     }
                 }
@@ -1023,7 +1036,7 @@ private fun MushafLayoutSelectorSection(
         }
     }
 
-    // Dialog Perbesar (Zoom) Contoh Halaman 604 (Al-Ikhlas, Al-Falaq, An-Nas)
+    // Dialog Perbesar (Zoom) Contoh Halaman 604 (Al-Ikhlas & Al-Falaq)
     val zoomed = zoomedPreviewEdition
     if (zoomed != null) {
         val isV2 = zoomed == Prefs.LAYOUT_V2_1421H
@@ -1033,7 +1046,7 @@ private fun MushafLayoutSelectorSection(
             containerColor = QuranColors.SurfacePrimary,
             title = {
                 Text(
-                    text = if (isV2) "Contoh V2 1421H Madani (Hal. 604)" else "Contoh Classic (Hal. 604)",
+                    text = if (isV2) "Madani Mushaf (1421H)" else "Madani Mushaf Classic (1405H)",
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = QuranColors.TextPrimary
@@ -1046,16 +1059,20 @@ private fun MushafLayoutSelectorSection(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Surat Al-Ikhlas, Al-Falaq, dan An-Nas",
+                        text = if (isV2) {
+                            "The 1421 new Madani script from the King Fahd Quran Complex."
+                        } else {
+                            "Mushaf Madinah Klasik (Cetakan 1405H)."
+                        },
                         fontSize = 12.5.sp,
                         color = QuranColors.TextSecondary
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .aspectRatio(1024f / 1656f)
+                            .aspectRatio(1.05f)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (nightMode) Color(0xFF0E0E0E) else Color(0xFFFBF8EF))
+                            .background(if (nightMode) Color(0xFF0E0E0E) else Color(0xFFFAF9F6))
                             .border(1.dp, QuranColors.DividerColor, RoundedCornerShape(10.dp)),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1065,9 +1082,7 @@ private fun MushafLayoutSelectorSection(
                                 contentDescription = "Contoh Halaman 604",
                                 contentScale = ContentScale.Fit,
                                 colorFilter = if (nightMode) ColorFilter.colorMatrix(PreviewInvertMatrix) else null,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(6.dp)
+                                modifier = Modifier.fillMaxSize()
                             )
                         } else {
                             CircularProgressIndicator(color = QuranColors.PrimaryAccent)
@@ -1163,13 +1178,13 @@ private fun LayoutPreviewOptionCard(
                 }
             }
 
-            // Thumbnail Preview Halaman 604 (Surat Al-Ikhlas, Al-Falaq, An-Nas)
+            // Thumbnail Preview Resmi (snip_madani.png / snip_new_madani.png — Surat Al-Ikhlas & Al-Falaq)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(1024f / 1656f)
+                    .aspectRatio(1.05f)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (nightMode) Color(0xFF0E0E0E) else Color(0xFFFBF8EF))
+                    .background(if (nightMode) Color(0xFF0E0E0E) else Color(0xFFFAF9F6))
                     .border(0.8.dp, QuranColors.DividerColor, RoundedCornerShape(8.dp))
                     .clickable(onClick = onZoom),
                 contentAlignment = Alignment.Center
@@ -1178,11 +1193,9 @@ private fun LayoutPreviewOptionCard(
                     Image(
                         bitmap = bitmap.asImageBitmap(),
                         contentDescription = "Preview $title (Hal. 604)",
-                        contentScale = ContentScale.Fit,
+                        contentScale = ContentScale.Crop,
                         colorFilter = if (nightMode) ColorFilter.colorMatrix(PreviewInvertMatrix) else null,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(4.dp)
+                        modifier = Modifier.fillMaxSize()
                     )
                 } else {
                     CircularProgressIndicator(

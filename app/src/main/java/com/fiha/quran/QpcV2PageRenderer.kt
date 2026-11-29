@@ -6,15 +6,13 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Rect
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
-import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -22,531 +20,484 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.NumberFormat
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.min
+import java.util.zip.ZipFile
+import kotlin.concurrent.thread
 
 /**
- * Engine Renderer & Downloader untuk Mushaf Madinah **KFGQPC V2 (1421H Madani)**:
- * - Menggunakan 100% glyph asli dari `QPC2BSML.ttf` (`assets/qpc_v2_bsml.ttf`), termasuk:
- *   1. **Bingkai Ornamen Surah Asli (`header-box`)**: Codepoint `U+FC20` (`64544`, `\uFC20`)
- *   2. **Kaligrafi Kata "سُورَةُ" + 114 Nama Surah Asli**:
- *      - Kata `"سُورَةُ"`: `U+FB8B` (`64395`)
- *      - Surah 1..37: `U+FB8C` (`64396`) .. `U+FBB0` (`64432`)
- *      - Surah 38..114: `U+FBD3` (`64467`) .. `U+FC1F` (`64543`)
- *   3. **Kaligrafi Basmalah Asli**: `U+FB51 U+FB52 U+FB53` (`ﭑﭒﭓ`) atau ligatur penuh `U+FC21` (`\uFC21`).
- * - Mengadopsi algoritma tata letak `quran/quran.com-images` (`lib/Quran/Image/Page.pm`):
- *   - `width = 1024`, `height = 1656` (`1024 * PHI`)
- *   - Baris teks tidak diberi spasi buatan berlebih karena setiap glyph halaman QPC V2 sudah
- *     memiliki lebar advance proporsional asli dari King Fahd Complex (cukup diratakan di tengah / justified tipis).
+ * Engine Resmi **Madani Mushaf (1421H)** — 100% identik dengan `quran/quran_android` (`NewMadaniPageProvider`):
+ * - Gambar Halaman: `https://files.quran.app/hafs/madani_1421/width_1120/page{NNN}.png`
+ *   atau paket ZIP lengkap 604 halaman: `https://files.quran.app/hafs/madani_1421/zips/images_1120.zip` (~50 MB)
+ * - Bingkai Ornamen Surah Hijau (`SuraHeaderDrawer`):
+ *   Menggunakan `assets/chapter_hdr.png` dengan `PorterDuffColorFilter(0xFF004D40, SRC_IN)`
+ *   pada koordinat `sura_headers` dari `ayahinfo_1120.db` (`assets/madani_1421_overlays.json`).
+ * - Lingkaran Penanda Nomor Ayat Hijau Sage (`AyahMarkerDrawable` + `AyahMarkerDrawer`):
+ *   Lingkaran dengan `innerColor = 0x79E0F2F1`, `ringColor = 0x79004D40`, dan angka Arab-Hindi (`١، ٢، ٣...`)
+ *   pada koordinat `ayah_markers` dari `ayahinfo_1120.db`.
+ * - Gambar Contoh Pilihan Halaman (Preview Snips):
+ *   Menggunakan `assets/snip_madani.png` (Classic) dan `assets/snip_new_madani.png` (1421H Madani)
+ *   yang sama persis dengan tangkapan layar `v2.jpg`!
  */
 object QpcV2PageRenderer {
 
-    private const val PAGE_WIDTH = 1024
-    private const val PAGE_HEIGHT = 1656
+    const val V2_ZIP_URL = "https://files.quran.app/hafs/madani_1421/zips/images_1120.zip"
+    private const val V2_SINGLE_PAGE_BASE = "https://files.quran.app/hafs/madani_1421/width_1120"
 
-    private const val QUL_V2_TTF_BASE = "https://static-cdn.tarteel.ai/qul/fonts/quran_fonts/v2/ttf"
-    private const val ZONETEC_V2_JSON_BASE =
-        "https://raw.githubusercontent.com/zonetecde/mushaf-layout/refs/heads/v2/mushaf/QPC2"
+    data class SuraHeaderOverlay(
+        val sura: Int,
+        val x: Int,
+        val y: Int,
+        val width: Int,
+        val height: Int
+    )
 
-    /** Codepoint glyph bingkai ornamen header Surah asli di QPC2BSML.ttf (`64544`). */
-    private const val GLYPH_HEADER_BOX: Char = '\uFC20'
+    data class AyahMarkerOverlay(
+        val ayah: Int,
+        val x: Int,
+        val y: Int
+    )
 
-    /** Codepoint glyph kaligrafi kata "سُورَةُ" di QPC2BSML.ttf (`64395`). */
-    private const val GLYPH_SURAH_PREFIX: Char = '\uFB8B'
+    data class PageOverlayData(
+        val headers: List<SuraHeaderOverlay>,
+        val markers: List<AyahMarkerOverlay>
+    )
 
-    /**
-     * Mengembalikan karakter glyph kaligrafi nama Surah (1..114) di dalam `QPC2BSML.ttf`
-     * sesuai tabel database `quran/quran.com-images` (`sql/02-database.sql`).
-     */
-    fun surahCalligraphyGlyph(surahNumber: Int): Char {
-        val s = surahNumber.coerceIn(1, 114)
-        val code = if (s <= 37) {
-            64395 + s // 1 -> 64396 (0xFB8C) .. 37 -> 64432 (0xFBB0)
-        } else {
-            64467 + (s - 38) // 38 -> 64467 (0xFBD3) .. 114 -> 64543 (0xFC1F)
+    @Volatile
+    private var overlaysByPage: Map<Int, PageOverlayData>? = null
+
+    @Volatile
+    private var chapterHeaderAlphaBitmap: Bitmap? = null
+
+    @Volatile
+    private var cachedClassicPreview: Bitmap? = null
+
+    @Volatile
+    private var cachedV2Preview: Bitmap? = null
+
+    // State untuk unduhan ZIP penuh 604 halaman V2 (images_1120.zip)
+    enum class ZipPhase { IDLE, DOWNLOADING, EXTRACTING, DONE, ERROR }
+
+    data class ZipState(
+        val phase: ZipPhase = ZipPhase.IDLE,
+        val done: Long = 0L,
+        val total: Long = 0L,
+        val message: String = ""
+    )
+
+    fun interface ZipListener {
+        fun onStateChanged(state: ZipState)
+    }
+
+    @Volatile
+    var zipState = ZipState()
+        private set
+
+    @Volatile
+    var isZipRunning = false
+        private set
+
+    @Volatile
+    private var zipCancelled = false
+    private var lastPost = 0L
+    private val mainHandler = Handler(Looper.getMainLooper())
+    var zipListener: ZipListener? = null
+    private val digitsRegex = Regex("\\d+")
+
+    @Synchronized
+    private fun ensureOverlays(context: Context): Map<Int, PageOverlayData> {
+        overlaysByPage?.let { return it }
+        val map = HashMap<Int, PageOverlayData>(604)
+        try {
+            val jsonStr = context.assets.open("madani_1421_overlays.json").bufferedReader().use { it.readText() }
+            val root = JSONObject(jsonStr)
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val pageNum = k.toIntOrNull() ?: continue
+                val obj = root.getJSONObject(k)
+                val hArr = obj.optJSONArray("h")
+                val mArr = obj.optJSONArray("m")
+                val headers = ArrayList<SuraHeaderOverlay>(hArr?.length() ?: 0)
+                if (hArr != null) {
+                    for (i in 0 until hArr.length()) {
+                        val a = hArr.getJSONArray(i)
+                        headers.add(
+                            SuraHeaderOverlay(
+                                sura = a.getInt(0),
+                                x = a.getInt(1),
+                                y = a.getInt(2),
+                                width = a.getInt(3),
+                                height = a.getInt(4)
+                            )
+                        )
+                    }
+                }
+                val markers = ArrayList<AyahMarkerOverlay>(mArr?.length() ?: 0)
+                if (mArr != null) {
+                    for (i in 0 until mArr.length()) {
+                        val a = mArr.getJSONArray(i)
+                        markers.add(
+                            AyahMarkerOverlay(
+                                ayah = a.getInt(0),
+                                x = a.getInt(1),
+                                y = a.getInt(2)
+                            )
+                        )
+                    }
+                }
+                map[pageNum] = PageOverlayData(headers, markers)
+            }
+        } catch (_: Throwable) {
         }
-        return code.toChar()
+        overlaysByPage = map
+        return map
     }
 
-    @Volatile
-    private var cachedBasmalaTypeface: Typeface? = null
-
-    @Volatile
-    private var cachedClassicPreview604: Bitmap? = null
-
-    @Volatile
-    private var cachedV2Preview604: Bitmap? = null
-
-    val isBatchDownloading = AtomicBoolean(false)
-
-    @Volatile
-    var batchDoneCount: Int = 0
-        private set
-
-    @Volatile
-    var batchTotalCount: Int = QuranData.TOTAL_PAGES
-        private set
-
-    private fun getBasmalaTypeface(context: Context): Typeface {
-        cachedBasmalaTypeface?.let { return it }
-        val tf = Typeface.createFromAsset(context.assets, "qpc_v2_bsml.ttf")
-        cachedBasmalaTypeface = tf
-        return tf
+    @Synchronized
+    private fun ensureChapterHeaderAlpha(context: Context): Bitmap? {
+        chapterHeaderAlphaBitmap?.let { if (!it.isRecycled) return it }
+        return try {
+            val raw = context.assets.open("chapter_hdr.png").use {
+                BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = 2 })
+            } ?: return null
+            val alpha = raw.extractAlpha()
+            raw.recycle()
+            chapterHeaderAlphaBitmap = alpha
+            alpha
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     /**
-     * Memuat gambar contoh Halaman 604 (Surat Al-Ikhlas, Al-Falaq, An-Nas) versi Classic.
+     * Memuat gambar contoh (Preview Snip) resmi Classic (`assets/snip_madani.png`).
      */
     suspend fun loadClassicPreview604(context: Context): Bitmap? = withContext(Dispatchers.IO) {
-        cachedClassicPreview604?.let { if (!it.isRecycled) return@withContext it }
-        val sdFile = Storage.pageFile(604)
-        val bmp = if (sdFile.exists()) {
-            BitmapFactory.decodeFile(sdFile.path)
-        } else {
-            runCatching {
-                context.assets.open("preview_classic_604.png").use { BitmapFactory.decodeStream(it) }
-            }.getOrNull()
-        }
-        cachedClassicPreview604 = bmp
+        cachedClassicPreview?.let { if (!it.isRecycled) return@withContext it }
+        val bmp = runCatching {
+            context.assets.open("snip_madani.png").use { BitmapFactory.decodeStream(it) }
+        }.getOrNull()
+        cachedClassicPreview = bmp
         bmp
     }
 
     /**
-     * Memuat gambar contoh Halaman 604 (Surat Al-Ikhlas, Al-Falaq, An-Nas) versi KFGQPC V2 (1421H Madani)
-     * menggunakan font `qpc_v2_p604.ttf`, `qpc_v2_bsml.ttf`, dan `qpc_v2_p604.json` yang sudah dibundel di `assets/`.
+     * Memuat gambar contoh (Preview Snip) resmi Madani Mushaf 1421H (`assets/snip_new_madani.png`)
+     * yang 100% identik dengan tangkapan layar `/storage/emulated/0/Audiobooks/v2.jpg`.
      */
     suspend fun loadV2Preview604(context: Context): Bitmap? = withContext(Dispatchers.IO) {
-        cachedV2Preview604?.let { if (!it.isRecycled) return@withContext it }
-        val (pageTypeface, pageJson) = loadPageFontAndJson(context, 604) ?: return@withContext null
-        val basmalaTypeface = getBasmalaTypeface(context)
-        val bmp = renderV2MushafBitmap(
-            pageNumber = 604,
-            pageJson = pageJson,
-            pageTypeface = pageTypeface,
-            basmalaTypeface = basmalaTypeface
-        )
-        cachedV2Preview604 = bmp
+        cachedV2Preview?.let { if (!it.isRecycled) return@withContext it }
+        val bmp = runCatching {
+            context.assets.open("snip_new_madani.png").use { BitmapFactory.decodeStream(it) }
+        }.getOrNull()
+        cachedV2Preview = bmp
         bmp
     }
 
     /**
-     * Memuat atau merender halaman `page` (1..604) untuk edisi **KFGQPC V2 (1421H Madani)**.
+     * Memuat halaman `page` (1..604) untuk edisi **Madani Mushaf (1421H)** lalu menggambar
+     * bingkai ornamen Surah hijau (`#004D40`) dan lingkaran nomor ayat hijau sage (`#79E0F2F1` / `#79004D40`)
+     * persis seperti `SuraHeaderDrawer` dan `AyahMarkerDrawer` di `quran/quran_android`.
      */
     suspend fun loadOrRenderPage(
         context: Context,
         page: Int,
         reqWidth: Int
     ): Bitmap? = withContext(Dispatchers.IO) {
-        val cachedPng = Storage.v2PageFile(page)
-        if (cachedPng.exists() && cachedPng.length() > 1024) {
-            decodeSampledFile(cachedPng, reqWidth)?.let { return@withContext it }
-        }
+        val rawFile = ensureRawV2PageFile(context, page) ?: return@withContext null
 
-        val (pageTypeface, pageJson) = loadPageFontAndJson(context, page) ?: return@withContext null
-        val basmalaTypeface = getBasmalaTypeface(context)
-
-        val rendered = renderV2MushafBitmap(
-            pageNumber = page,
-            pageJson = pageJson,
-            pageTypeface = pageTypeface,
-            basmalaTypeface = basmalaTypeface
-        )
-
-        if (Storage.hasPermission(context)) {
-            runCatching {
-                val dir = Storage.v2PagesDir
-                if (!dir.exists()) dir.mkdirs()
-                File(Storage.v2RootDir, ".nomedia").let { if (!it.exists()) it.createNewFile() }
-                val tmp = File(dir, cachedPng.name + ".tmp")
-                FileOutputStream(tmp).use { out ->
-                    rendered.compress(Bitmap.CompressFormat.PNG, 100, out)
-                }
-                if (!tmp.renameTo(cachedPng)) {
-                    cachedPng.delete()
-                    tmp.renameTo(cachedPng)
-                }
-            }
-        }
-
-        rendered
-    }
-
-    private fun decodeSampledFile(file: File, reqWidth: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.path, bounds)
-        if (bounds.outWidth <= 0) return null
+        BitmapFactory.decodeFile(rawFile.path, bounds)
+        if (bounds.outWidth <= 0) return@withContext null
+
+        val intrinsicWidth = bounds.outWidth.toFloat() // 1120f
         var sample = 1
         while (bounds.outWidth / (sample * 2) >= reqWidth) sample *= 2
-        return BitmapFactory.decodeFile(
-            file.path,
-            BitmapFactory.Options().apply { inSampleSize = sample }
-        )
-    }
 
-    private fun loadPageFontAndJson(context: Context, page: Int): Pair<Typeface, JSONObject>? {
-        return try {
-            if (page == 604) {
-                val tf = Typeface.createFromAsset(context.assets, "qpc_v2_p604.ttf")
-                val jsonStr = context.assets.open("qpc_v2_p604.json").bufferedReader().use { it.readText() }
-                return tf to JSONObject(jsonStr)
+        val decoded = BitmapFactory.decodeFile(
+            rawFile.path,
+            BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
             }
+        ) ?: return@withContext null
 
-            val fontsDir = if (Storage.hasPermission(context)) {
-                Storage.v2FontsDir
-            } else {
-                File(context.filesDir, "v2_1421h/fonts")
-            }
-            val jsonDir = if (Storage.hasPermission(context)) {
-                Storage.v2JsonDir
-            } else {
-                File(context.filesDir, "v2_1421h/json")
-            }
-            if (!fontsDir.exists()) fontsDir.mkdirs()
-            if (!jsonDir.exists()) jsonDir.mkdirs()
-
-            val fontFile = File(fontsDir, String.format(Locale.ROOT, "p%03d.ttf", page))
-            val jsonFile = File(jsonDir, String.format(Locale.ROOT, "page-%03d.json", page))
-
-            if (!fontFile.exists() || fontFile.length() < 512) {
-                downloadToFile("$QUL_V2_TTF_BASE/p$page.ttf", fontFile)
-            }
-            if (!jsonFile.exists() || jsonFile.length() < 32) {
-                val padded = String.format(Locale.ROOT, "%03d", page)
-                downloadToFile("$ZONETEC_V2_JSON_BASE/page-$padded.json", jsonFile)
-            }
-
-            val tf = Typeface.createFromFile(fontFile)
-            val jsonObj = JSONObject(jsonFile.readText())
-            tf to jsonObj
-        } catch (_: Throwable) {
-            null
+        val mutableBmp = if (decoded.isMutable && decoded.config == Bitmap.Config.ARGB_8888) {
+            decoded
+        } else {
+            val copy = decoded.copy(Bitmap.Config.ARGB_8888, true)
+            decoded.recycle()
+            copy
         }
+
+        val scale = mutableBmp.width.toFloat() / intrinsicWidth
+        drawOfficial1421Overlays(
+            context = context,
+            page = page,
+            bitmap = mutableBmp,
+            intrinsicWidth = intrinsicWidth,
+            scale = scale
+        )
+
+        mutableBmp
     }
 
-    private fun downloadToFile(urlStr: String, target: File) {
-        val tmp = File(target.parentFile, target.name + ".part")
-        var lastError: Throwable? = null
-        repeat(3) { attempt ->
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+    private fun ensureRawV2PageFile(context: Context, page: Int): File? {
+        val target = if (Storage.hasPermission(context)) {
+            Storage.v2PageFile(page)
+        } else {
+            File(File(context.filesDir, "v2_1421h/pages"), String.format(Locale.ROOT, "page%03d.png", page))
+        }
+        if (target.exists() && target.length() > 512) return target
+
+        // Khusus Halaman 604 (Surat Al-Ikhlas, Al-Falaq, An-Nas) sudah dibundel di assets/madani_1421_p604.png
+        // sehingga bisa langsung dibuka secara offline 0 detik tanpa download!
+        if (page == 604) {
+            runCatching {
+                target.parentFile?.mkdirs()
+                context.assets.open("madani_1421_p604.png").use { input ->
+                    FileOutputStream(target).use { out ->
+                        input.copyTo(out)
+                    }
+                }
+                if (target.exists() && target.length() > 512) return target
+            }
+        }
+
+        // Jika halaman belum ada di disk, unduh langsung file PNG halaman tersebut (~45 KB) dari server resmi Quran.app
+        return try {
+            target.parentFile?.mkdirs()
+            val padded = String.format(Locale.ROOT, "page%03d.png", page)
+            val url = "$V2_SINGLE_PAGE_BASE/$padded"
+            val tmp = File(target.parentFile, "$padded.part")
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15_000
-                readTimeout = 25_000
+                readTimeout = 20_000
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "FihaQuran-Android")
             }
             try {
-                if (conn.responseCode != HttpURLConnection.HTTP_OK) {
-                    throw IOException("HTTP ${conn.responseCode} untuk $urlStr")
-                }
+                if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
                 conn.inputStream.use { input ->
                     FileOutputStream(tmp).use { out ->
                         input.copyTo(out, 32 * 1024)
                     }
                 }
-                if (!tmp.renameTo(target)) {
-                    target.delete()
-                    tmp.renameTo(target)
-                }
-                return
-            } catch (e: Throwable) {
-                lastError = e
-                try {
-                    Thread.sleep(250L * (attempt + 1))
-                } catch (_: InterruptedException) {
-                }
             } finally {
                 conn.disconnect()
             }
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                tmp.renameTo(target)
+            }
+            target
+        } catch (_: Throwable) {
+            null
         }
-        throw (lastError ?: IOException("Gagal mengunduh $urlStr"))
     }
 
     /**
-     * Mengunduh dan merender seluruh 604 halaman KFGQPC V2 (1421H Madani) ke `/sdcard/FihaQuran/v2_1421h/pages`
-     * dengan 6 worker paralel agar jauh lebih cepat dan sesudahnya 100% instan seperti Classic.
+     * Menggambar `SuraHeaderDrawer` dan `AyahMarkerDrawer` dengan rumus & warna 100% persis `quran/quran_android`
+     * (`QuranDataModule.kt`, `SuraHeaderDrawer.kt`, `AyahMarkerDrawable.kt`, `AyahMarkerDrawer.kt`).
      */
-    suspend fun downloadAllV2Pages(
+    private fun drawOfficial1421Overlays(
         context: Context,
-        onProgress: (done: Int, total: Int) -> Unit
-    ): Int = withContext(Dispatchers.IO) {
-        if (!isBatchDownloading.compareAndSet(false, true)) return@withContext 0
+        page: Int,
+        bitmap: Bitmap,
+        intrinsicWidth: Float,
+        scale: Float
+    ) {
+        val overlay = ensureOverlays(context)[page] ?: return
+        val canvas = Canvas(bitmap)
+        val w = intrinsicWidth * scale
+
+        // 1. SuraHeaderDrawer:
+        //    headerColor = 0xFF004D40
+        //    left = intrinsicWidth * 0.025f
+        //    height = intrinsicWidth * 0.1f
+        //    top = it.y - height / 2
+        if (overlay.headers.isNotEmpty()) {
+            val headerAlpha = ensureChapterHeaderAlpha(context)
+            if (headerAlpha != null) {
+                val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG).apply {
+                    colorFilter = PorterDuffColorFilter(0xFF004D40.toInt(), PorterDuff.Mode.SRC_IN)
+                }
+                val dst = RectF()
+                val left = w * 0.025f
+                val height = w * 0.1f
+                for (hdr in overlay.headers) {
+                    val cy = hdr.y * scale
+                    val top = cy - height * 0.5f
+                    dst.set(left, top, w - left, top + height)
+                    canvas.drawBitmap(headerAlpha, null, dst, headerPaint)
+                }
+            }
+        }
+
+        // 2. AyahMarkerDrawer & AyahMarkerDrawable:
+        //    ringColor = 0x79004D40, innerColor = 0x79E0F2F1
+        //    markerDimen = 2 * 0.025f * width, radius = markerDimen / 2f
+        //    ringPaint.strokeWidth = 0.003f * width
+        //    textRatio = 0.0375f, largeTextRatio = 0.03f (for ayah > 100)
+        if (overlay.markers.isNotEmpty()) {
+            val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0x79E0F2F1
+                style = Paint.Style.FILL
+            }
+            val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0x79004D40
+                style = Paint.Style.STROKE
+                strokeWidth = 0.003f * w
+            }
+            val numberPaint = Paint(
+                Paint.ANTI_ALIAS_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.SUBPIXEL_TEXT_FLAG
+            ).apply {
+                color = Color.BLACK
+                textAlign = Paint.Align.CENTER
+            }
+            val radius = 0.025f * w
+            val arFormatter = NumberFormat.getIntegerInstance(Locale("ar", "EG"))
+
+            for (mk in overlay.markers) {
+                val cx = mk.x * scale
+                val cy = mk.y * scale
+                canvas.drawCircle(cx, cy, radius, innerPaint)
+                canvas.drawCircle(cx, cy, radius, ringPaint)
+
+                numberPaint.textSize = w * if (mk.ayah > 100) 0.03f else 0.0375f
+                val yOffset = (numberPaint.descent() - numberPaint.ascent()) * 0.5f - numberPaint.descent()
+                canvas.drawText(
+                    arFormatter.format(mk.ayah),
+                    cx,
+                    cy + yOffset + 4f * scale,
+                    numberPaint
+                )
+            }
+        }
+    }
+
+    /**
+     * Mengunduh paket ZIP penuh 604 halaman Madani Mushaf (1421H) (`images_1120.zip`, ~50 MB)
+     * dan mengekstraknya ke `/sdcard/FihaQuran/v2_1421h/pages/page001.png ... page604.png`.
+     * Bisa dilanjutkan (resume) jika koneksi terputus, persis seperti `AssetDownloader`!
+     */
+    fun startZipDownload() {
+        if (isZipRunning) return
+        isZipRunning = true
+        zipCancelled = false
+        zipState = ZipState(ZipPhase.DOWNLOADING, message = "Menyiapkan…")
+        thread(name = "FihaQuran-V2ZipDownload") {
+            try {
+                workZip()
+                publishZip(ZipState(ZipPhase.DONE, message = "Selesai"), force = true)
+            } catch (e: Throwable) {
+                val msg = if (zipCancelled) "Dibatalkan" else (e.message ?: e.javaClass.simpleName)
+                publishZip(ZipState(ZipPhase.ERROR, message = msg), force = true)
+            } finally {
+                isZipRunning = false
+                mainHandler.post { zipListener?.onStateChanged(zipState) }
+            }
+        }
+    }
+
+    fun cancelZipDownload() {
+        zipCancelled = true
+    }
+
+    private fun publishZip(s: ZipState, force: Boolean = false) {
+        zipState = s
+        val now = SystemClock.uptimeMillis()
+        if (!force && now - lastPost < 150) return
+        lastPost = now
+        mainHandler.post { zipListener?.onStateChanged(s) }
+    }
+
+    private fun workZip() {
+        val v2Root = Storage.v2RootDir
+        if (!v2Root.exists() && !v2Root.mkdirs()) throw IOException("Gagal membuat folder ${v2Root.path}")
+        File(v2Root, ".nomedia").let { if (!it.exists()) it.createNewFile() }
+
+        val zip = File(v2Root, "images_1120.zip")
+        val part = File(v2Root, "images_1120.zip.part")
+        if (!zip.exists()) {
+            downloadZipWithResume(V2_ZIP_URL, part)
+            if (!part.renameTo(zip)) throw IOException("Gagal menyimpan file zip 1421H")
+        }
+        extractZip(zip)
+        zip.delete()
+    }
+
+    private fun downloadZipWithResume(url: String, part: File) {
+        var existing = if (part.exists()) part.length() else 0L
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 20_000
+            readTimeout = 30_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "FihaQuran-Android")
+            if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
+        }
         try {
-            val missing = (1..QuranData.TOTAL_PAGES).filter { p ->
-                val f = Storage.v2PageFile(p)
-                !f.exists() || f.length() < 1024
+            val append = when (val code = conn.responseCode) {
+                HttpURLConnection.HTTP_PARTIAL -> true
+                HttpURLConnection.HTTP_OK -> {
+                    existing = 0L
+                    false
+                }
+                416 -> return
+                else -> throw IOException("HTTP $code saat mengunduh Mushaf 1421H")
             }
-            val total = QuranData.TOTAL_PAGES
-            val alreadyDone = total - missing.size
-            val doneCounter = AtomicInteger(alreadyDone)
-            val failCounter = AtomicInteger(0)
-            batchTotalCount = total
-            batchDoneCount = alreadyDone
-            onProgress(alreadyDone, total)
-
-            val gate = Semaphore(6)
-            coroutineScope {
-                missing.map { page ->
-                    async {
-                        gate.withPermit {
-                            if (!isBatchDownloading.get()) return@withPermit
-                            val bmp = loadOrRenderPage(context, page, reqWidth = PAGE_WIDTH)
-                            if (bmp == null) {
-                                failCounter.incrementAndGet()
-                            }
-                            val d = doneCounter.incrementAndGet()
-                            batchDoneCount = d
-                            onProgress(d, total)
-                        }
+            val len = conn.contentLengthLong
+            val total = if (len > 0) existing + len else -1L
+            var done = existing
+            conn.inputStream.use { input ->
+                FileOutputStream(part, append).use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        if (zipCancelled) throw IOException("Dibatalkan")
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        publishZip(ZipState(ZipPhase.DOWNLOADING, done, total, "Mengunduh…"))
                     }
-                }.awaitAll()
+                }
             }
-            failCounter.get()
+            if (total > 0 && done < total) {
+                throw IOException("Unduhan terputus. Tekan Unduh lagi untuk melanjutkan.")
+            }
         } finally {
-            isBatchDownloading.set(false)
+            conn.disconnect()
         }
     }
 
-    fun cancelBatchDownload() {
-        isBatchDownloading.set(false)
-    }
+    private fun extractZip(zipFile: File) {
+        val pagesDir = Storage.v2PagesDir
+        if (!pagesDir.exists() && !pagesDir.mkdirs()) throw IOException("Gagal membuat ${pagesDir.path}")
 
-    /**
-     * Merender 1 halaman Mushaf KFGQPC V2 (1421H Madani) beresolusi `1024x1656`
-     * persis seperti algoritma `quran/quran.com-images` (`lib/Quran/Image/Page.pm`):
-     * - Bingkai Surah memakai glyph `U+FC20` (`header-box`) dari `QPC2BSML.ttf`
-     * - Nama Surah di dalam bingkai memakai glyph kaligrafi asli `U+FB8C..U+FC1F` + `U+FB8B` (`سُورَةُ`) dari `QPC2BSML.ttf`
-     * - Basmalah memakai glyph `ﭑﭒﭓ` dari `QPC2BSML.ttf`
-     * - Teks ayat memakai font halaman `p{page}.ttf` (`QPC V2 1421H`) yang dirangkai rapat sesuai advance glyph aslinya.
-     */
-    private fun renderV2MushafBitmap(
-        pageNumber: Int,
-        pageJson: JSONObject,
-        pageTypeface: Typeface,
-        basmalaTypeface: Typeface
-    ): Bitmap {
-        val bmp = Bitmap.createBitmap(PAGE_WIDTH, PAGE_HEIGHT, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
+        ZipFile(zipFile).use { zf ->
+            val entries = zf.entries().toList().filter {
+                !it.isDirectory && it.name.endsWith(".png", ignoreCase = true)
+            }
+            if (entries.isEmpty()) throw IOException("Zip tidak berisi gambar halaman")
 
-        val isSpecialOpeningPage = pageNumber <= 2
-        val totalSlots = if (isSpecialOpeningPage) 8 else 15
-
-        // Di Page.pm: width = 1024, ptsize = int(1024 / 21) = 48pt (pada 96 DPI ~ 64px)
-        val padX = if (isSpecialOpeningPage) 110f else 44f
-        val topMargin = if (isSpecialOpeningPage) 250f else 48f
-        val bottomMargin = if (isSpecialOpeningPage) 250f else 58f
-        val contentH = PAGE_HEIGHT - topMargin - bottomMargin
-        val slotH = contentH / totalSlots.toFloat()
-
-        val inkColor = Color.BLACK
-
-        val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            typeface = pageTypeface
-            color = inkColor
-            textSize = if (pageNumber == 270) 60f else 64f
-        }
-
-        val bsmlOrnamentsPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            typeface = basmalaTypeface
-            color = inkColor
-        }
-
-        val boundsRect = Rect()
-
-        val linesArr = pageJson.optJSONArray("lines") ?: return bmp
-        val lineObjects = ArrayList<JSONObject>(linesArr.length())
-        for (i in 0 until linesArr.length()) {
-            linesArr.optJSONObject(i)?.let { lineObjects.add(it) }
-        }
-
-        for (idx in lineObjects.indices) {
-            val lineObj = lineObjects[idx]
-            val lineNum = lineObj.optInt("line", idx + 1).coerceIn(1, totalSlots)
-            val type = lineObj.optString("type", "text")
-
-            val slotTop = topMargin + (lineNum - 1) * slotH
-            val slotCenterY = slotTop + slotH * 0.5f
-
-            when (type) {
-                "surah-header" -> {
-                    val surahCode = lineObj.optString("surah", "").toIntOrNull() ?: 1
-                    drawAuthenticQpcSurahHeader(
-                        canvas = canvas,
-                        centerY = slotCenterY,
-                        surahNumber = surahCode,
-                        paint = bsmlOrnamentsPaint,
-                        boundsRect = boundsRect
-                    )
-                }
-
-                "basmala" -> {
-                    // Di database quran.com-images: Basmalah adalah glyph U+FB53, U+FB52, U+FB51
-                    // atau ligatur utuh U+FC21 (gid 519). Kita gambar dengan ukuran proporsional Page.pm (64px).
-                    val bsmlStr = "ﭓﭒﭑ"
-                    drawCenteredGlyphString(
-                        canvas = canvas,
-                        text = bsmlStr,
-                        centerX = PAGE_WIDTH * 0.5f,
-                        centerY = slotCenterY,
-                        textSize = 64f,
-                        paint = bsmlOrnamentsPaint,
-                        boundsRect = boundsRect
-                    )
-                }
-
-                "text" -> {
-                    val wordsArr = lineObj.optJSONArray("words") ?: continue
-                    val wordGlyphs = ArrayList<String>(wordsArr.length())
-                    for (wIdx in 0 until wordsArr.length()) {
-                        val wObj = wordsArr.optJSONObject(wIdx) ?: continue
-                        val g = wObj.optString("qpcV2", "").trim()
-                        if (g.isNotEmpty()) {
-                            // Di dalam QPC V2 JSON, kata dan nomor ayat dipisahkan spasi ("ﱄ ﱅ"),
-                            // sedangkan di Page.pm semua glyph pada satu baris digabung langsung tanpa karakter spasi ASCII
-                            for (part in g.split(' ')) {
-                                val clean = part.trim()
-                                if (clean.isNotEmpty()) wordGlyphs.add(clean)
-                            }
-                        }
+            entries.forEachIndexed { i, entry ->
+                if (zipCancelled) throw IOException("Dibatalkan")
+                val base = entry.name.substringAfterLast('/')
+                val num = digitsRegex.findAll(base).lastOrNull()?.value?.toIntOrNull()
+                if (num != null && num in 1..QuranData.TOTAL_PAGES) {
+                    val target = Storage.v2PageFile(num)
+                    val tmp = File(pagesDir, target.name + ".tmp")
+                    zf.getInputStream(entry).use { input ->
+                        FileOutputStream(tmp).use { input.copyTo(it, 64 * 1024) }
                     }
-                    if (wordGlyphs.isEmpty()) continue
-
-                    drawAuthenticQpcV2TextLine(
-                        canvas = canvas,
-                        glyphs = wordGlyphs,
-                        left = padX,
-                        right = PAGE_WIDTH - padX,
-                        centerY = slotCenterY,
-                        baseSize = if (pageNumber == 270) 60f else 64f,
-                        paint = glyphPaint,
-                        boundsRect = boundsRect
-                    )
+                    if (!tmp.renameTo(target)) {
+                        target.delete()
+                        tmp.renameTo(target)
+                    }
                 }
+                publishZip(ZipState(ZipPhase.EXTRACTING, (i + 1).toLong(), entries.size.toLong(), "Mengekstrak…"))
             }
-        }
-
-        return bmp
-    }
-
-    /**
-     * Menggambar Header Surah 100% identik dengan `quran.com-images` (`Page.pm` + `02-database.sql`):
-     * 1. Menggambar ornamen bingkai penuh `header-box` (`U+FC20`) dengan `ptsize * 1.8` (~115px) tepat di tengah halaman.
-     * 2. Menggambar kaligrafi nama Surah (`surahCalligraphyGlyph(surahNumber)`) + kata `"سُورَةُ"` (`U+FB8B`)
-     *    di tengah dalam bingkai ornamen tersebut!
-     */
-    private fun drawAuthenticQpcSurahHeader(
-        canvas: Canvas,
-        centerY: Float,
-        surahNumber: Int,
-        paint: Paint,
-        boundsRect: Rect
-    ) {
-        // 1. Gambar ornamen bingkai `header-box` (U+FC20)
-        // Di Page.pm: $glyph->{ptsize} = $page->{ptsize} * 1.8;
-        // Lebar glyph U+FC20 adalah 16286 unit (pada upem=2048 -> ~7.95 * textSize).
-        // Agar lebar bingkai ~936px (sama persis dengan page604.png Classic!), textSize = 936 / 7.952 = 117.7f
-        val frameStr = GLYPH_HEADER_BOX.toString()
-        drawCenteredGlyphString(
-            canvas = canvas,
-            text = frameStr,
-            centerX = PAGE_WIDTH * 0.5f,
-            centerY = centerY,
-            textSize = 117.5f,
-            paint = paint,
-            boundsRect = boundsRect
-        )
-
-        // 2. Gambar kaligrafi nama Surah + "سُورَةُ" di tengah bingkai:
-        // Di database 02-database.sql: posisi 1 (kanan) = U+FB8B ("سُورَةُ"), posisi 2 (kiri) = glyph nama surah.
-        // Karena digambar dari kiri ke kanan di koordinat X, urutannya: [NamaSurah][SurahPrefix]
-        val surahGlyph = surahCalligraphyGlyph(surahNumber)
-        val titleGlyphs = "$surahGlyph$GLYPH_SURAH_PREFIX"
-        drawCenteredGlyphString(
-            canvas = canvas,
-            text = titleGlyphs,
-            centerX = PAGE_WIDTH * 0.5f,
-            centerY = centerY + 3f,
-            textSize = 63f,
-            paint = paint,
-            boundsRect = boundsRect
-        )
-    }
-
-    /**
-     * Menggambar string glyph dari font QPC tepat di tengah `(centerX, centerY)` berdasarkan
-     * *tight ink bounding box* (`Paint.getTextBounds`), persis seperti cara kerja `GD::Image->stringFT` di `Page.pm`.
-     */
-    private fun drawCenteredGlyphString(
-        canvas: Canvas,
-        text: String,
-        centerX: Float,
-        centerY: Float,
-        textSize: Float,
-        paint: Paint,
-        boundsRect: Rect
-    ) {
-        paint.textSize = textSize
-        paint.textAlign = Paint.Align.LEFT
-        paint.getTextBounds(text, 0, text.length, boundsRect)
-        if (boundsRect.width() <= 0) return
-        val drawX = centerX - boundsRect.width() * 0.5f - boundsRect.left
-        val drawY = centerY - boundsRect.height() * 0.5f - boundsRect.top
-        canvas.drawText(text, drawX, drawY, paint)
-    }
-
-    /**
-     * Menggambar 1 baris teks ayat QPC V2 (1421H Madani) persis seperti `Page.pm` di `quran/quran.com-images`:
-     * - Di `Page.pm`, setiap glyph dalam satu baris digambar berurutan dari kanan ke kiri
-     *   tanpa karakter spasi tambahan karena lebar advance tiap glyph PUA (`U+FC41..`) di dalam font `p{page}.ttf`
-     *   memang sudah dirancang pas membentuk 1 baris Mushaf Madinah!
-     * - Seluruh baris kemudian diposisikan tepat di tengah horizontal halaman (`(page.width - line.width) / 2`).
-     */
-    private fun drawAuthenticQpcV2TextLine(
-        canvas: Canvas,
-        glyphs: List<String>,
-        left: Float,
-        right: Float,
-        centerY: Float,
-        baseSize: Float,
-        paint: Paint,
-        boundsRect: Rect
-    ) {
-        val availWidth = (right - left).coerceAtLeast(100f)
-        paint.textSize = baseSize
-        paint.textAlign = Paint.Align.LEFT
-
-        // Di Page.pm, glyph urutan pertama di JSON adalah kata paling kanan, dan glyph terakhir adalah paling kiri.
-        // Jika digabung dalam urutan visual kiri-ke-kanan (reversed) atau digambar satu per satu dari kanan ke kiri
-        // dengan advance width asli font (`measureText`), kerning & ligatur kaligrafinya menyatu sempurna!
-        val advances = FloatArray(glyphs.size) { i -> paint.measureText(glyphs[i]) }
-        var totalAdvance = advances.sum()
-
-        // Jika total lebar advance sedikit melebihi lebar area halaman (936px), skala halus agar pas 100%
-        if (totalAdvance > availWidth) {
-            val scale = (availWidth / totalAdvance).coerceIn(0.78f, 1.0f)
-            paint.textSize = baseSize * scale
-            for (i in glyphs.indices) {
-                advances[i] = paint.measureText(glyphs[i])
-            }
-            totalAdvance = advances.sum()
-        }
-
-        // Hitung baseline vertikal menggunakan bounding box tinta baris
-        val sampleStr = glyphs.joinToString("")
-        paint.getTextBounds(sampleStr, 0, sampleStr.length, boundsRect)
-        val baseline = if (boundsRect.height() > 0) {
-            centerY - boundsRect.height() * 0.5f - boundsRect.top
-        } else {
-            val fm = paint.fontMetrics
-            centerY - (fm.ascent + fm.descent) * 0.5f
-        }
-
-        // Posisikan seluruh baris tepat di tengah halaman (sama dengan `$coord_x = ($page->{width} - $width) / 2` di Page.pm)
-        var curRight = (PAGE_WIDTH + totalAdvance) * 0.5f
-        for (i in glyphs.indices) {
-            val w = advances[i]
-            canvas.drawText(glyphs[i], curRight - w, baseline, paint)
-            curRight -= w
         }
     }
 }
