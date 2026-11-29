@@ -86,8 +86,12 @@ object MutashabihatEngine {
         offsets
     }
 
-    /** Mengubah nomor ayat absolut (1..6236) dari mutashabiha_data.json menjadi format "surah:ayah". */
-    private fun absoluteAyahToKey(absAyah: Int): String? {
+    /**
+     * Mengubah indeks ayat 0-based (0..6235) dari `mutashabiha_data.json` (Waqar144 / Qari Idrees Al-Asim)
+     * menjadi format `"surah:ayah"` 1-based (misal: `0 -> "1:1"`, `9 -> "2:3"`, `40 -> "2:34"`).
+     */
+    private fun absoluteAyahToKey(zeroBasedAyah: Int): String? {
+        val absAyah = zeroBasedAyah + 1
         if (absAyah < 1 || absAyah > 6236) return null
         var sIdx = 0
         for (i in surahAyahOffsets.indices) {
@@ -124,10 +128,14 @@ object MutashabihatEngine {
                         val mutObj = mutsArr.optJSONObject(j) ?: continue
                         targetKeys.addAll(extractAyahKeys(mutObj.opt("ayah")))
                     }
+                    // Relasi dua arah (bidirectional): src <-> target
                     for (sk in srcKeys) {
-                        val set = map.getOrPut(sk) { LinkedHashSet() }
+                        val srcSet = map.getOrPut(sk) { LinkedHashSet() }
                         for (tk in targetKeys) {
-                            if (tk != sk) set.add(tk)
+                            if (tk != sk) {
+                                srcSet.add(tk)
+                                map.getOrPut(tk) { LinkedHashSet() }.add(sk)
+                            }
                         }
                     }
                 }
@@ -145,7 +153,7 @@ object MutashabihatEngine {
                 val list = ArrayList<String>(raw.length())
                 for (i in 0 until raw.length()) {
                     val n = raw.optInt(i, -1)
-                    if (n > 0) absoluteAyahToKey(n)?.let { list.add(it) }
+                    if (n >= 0) absoluteAyahToKey(n)?.let { list.add(it) }
                 }
                 list
             }
