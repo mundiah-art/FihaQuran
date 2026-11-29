@@ -23,6 +23,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -34,10 +35,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -54,7 +57,9 @@ import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Swipe
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -204,6 +209,8 @@ private fun ReaderScreen(
     var isEraserMode by remember { mutableStateOf(false) }
     var selectedBrushColor by remember { mutableStateOf(HighlightManager.BrushColor.YELLOW) }
     var highlightVersion by remember { mutableIntStateOf(0) }
+    var pillAtTop by remember { mutableStateOf(false) }
+    var pillDragOffset by remember { mutableStateOf(Offset.Zero) }
 
     val pagerState = rememberPagerState(
         initialPage = initialPage - 1,
@@ -280,237 +287,272 @@ private fun ReaderScreen(
             }
         }
 
-        // Top Bar Overlay
+        // Top Bar Overlay (Hanya muncul saat showBars == true dan TIDAK sedang mode stabilo,
+        // sehingga saat mode stabilo aktif seluruh baris ayat bagian atas 100% terbuka dan bebas dicoret!)
         AnimatedVisibility(
-            visible = showBars || isHighlightMode,
+            visible = showBars && !isHighlightMode,
             enter = slideInVertically { -it } + fadeIn(),
             exit = slideOutVertically { -it } + fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(OverlayBarColor)
-                        .statusBarsPadding()
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Kembali",
-                            tint = Color.White
-                        )
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 6.dp)
-                    ) {
-                        Text(
-                            text = "${currentSurah.number}. Surat ${currentSurah.name}",
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color.White
-                        )
-                        Text(
-                            text = if (isHighlightMode) {
-                                if (isEraserMode) "Mode Hapus: Ketuk coretan stabilo untuk menghapus"
-                                else "Mode Stabilo Kuas: Sapu sekali di atas kalimat ayat"
-                            } else {
-                                "Juz' $currentJuz (${currentPageInJuz.toArabicDigits()}/٢٠)  •  Hal. ${currentPage.toArabicDigits()} ($currentPage)"
-                            },
-                            fontSize = 11.5.sp,
-                            color = if (isHighlightMode) Color(0xFFFFF59D) else Color(0xFFCFD8DC)
-                        )
-                    }
-
-                    // Tombol Mode Stabilo Kuas Hafalan
-                    IconButton(
-                        onClick = {
-                            isHighlightMode = !isHighlightMode
-                            isEraserMode = false
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Brush,
-                            contentDescription = "Stabilo Ayat",
-                            tint = if (isHighlightMode) Color(0xFFFFEB3B) else Color.White
-                        )
-                    }
-
-                    // Quick toggle Page Curl vs Standard Swipe
-                    IconButton(
-                        onClick = {
-                            pageCurlEnabled = !pageCurlEnabled
-                            prefs.pageCurlEnabled = pageCurlEnabled
-                            Toast.makeText(
-                                context,
-                                if (pageCurlEnabled) "Efek Membalik Kertas (Page Curl) aktif"
-                                else "Mode Geser Standar aktif",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    ) {
-                        Icon(
-                            imageVector = if (pageCurlEnabled) Icons.Outlined.AutoStories else Icons.Outlined.Swipe,
-                            contentDescription = "Ganti Efek Balik Kertas",
-                            tint = if (pageCurlEnabled) Color(0xFF64B5F6) else Color.White
-                        )
-                    }
-
-                    IconButton(
-                        onClick = {
-                            val added = prefs.toggleBookmark(currentPage)
-                            isBookmarked = added
-                            Toast.makeText(
-                                context,
-                                if (added) "Halaman $currentPage ditambahkan ke Penanda"
-                                else "Penanda halaman $currentPage dihapus",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    ) {
-                        Icon(
-                            imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
-                            contentDescription = "Penanda",
-                            tint = if (isBookmarked) Color(0xFF64B5F6) else Color.White
-                        )
-                    }
-
-                    IconButton(
-                        onClick = {
-                            nightMode = !nightMode
-                            prefs.nightMode = nightMode
-                        }
-                    ) {
-                        Icon(
-                            imageVector = if (nightMode) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                            contentDescription = "Mode Malam",
-                            tint = Color.White
-                        )
-                    }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(OverlayBarColor)
+                    .statusBarsPadding()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Kembali",
+                        tint = Color.White
+                    )
                 }
 
-                // Palet Stabilo Kuas Organik (Muncul di bawah Top Bar saat Mode Stabilo aktif)
-                AnimatedVisibility(visible = isHighlightMode) {
-                    Surface(
-                        color = Color(0xEB222428),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            // 4 Pilihan Warna Kuas Stabilo
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                HighlightManager.BrushColor.entries.forEach { brushCol ->
-                                    val isSelected = !isEraserMode && selectedBrushColor == brushCol
-                                    Box(
-                                        modifier = Modifier
-                                            .size(if (isSelected) 32.dp else 26.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(brushCol.swatchColor))
-                                            .border(
-                                                width = if (isSelected) 2.5.dp else 1.dp,
-                                                color = if (isSelected) Color.White else Color.Black.copy(alpha = 0.35f),
-                                                shape = CircleShape
-                                            )
-                                            .clickable {
-                                                selectedBrushColor = brushCol
-                                                isEraserMode = false
-                                            }
-                                    )
-                                }
-                            }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 6.dp)
+                ) {
+                    Text(
+                        text = "${currentSurah.number}. Surat ${currentSurah.name}",
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "Juz' $currentJuz (${currentPageInJuz.toArabicDigits()}/٢٠)  •  Hal. ${currentPage.toArabicDigits()} ($currentPage)",
+                        fontSize = 11.5.sp,
+                        color = Color(0xFFCFD8DC)
+                    )
+                }
 
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                // Mode Penghapus (ketuk coretan untuk hapus)
-                                IconButton(
-                                    onClick = { isEraserMode = !isEraserMode }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.AutoFixNormal,
-                                        contentDescription = "Hapus Coretan yang Disentuh",
-                                        tint = if (isEraserMode) Color(0xFFFF8A80) else Color.White
-                                    )
-                                }
+                // Tombol Mode Stabilo Kuas Hafalan (Otomatis sembunyikan Top Bar & munculkan kapsul melayang)
+                IconButton(
+                    onClick = {
+                        isHighlightMode = true
+                        isEraserMode = false
+                        showBars = false
+                        pillDragOffset = Offset.Zero
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Brush,
+                        contentDescription = "Stabilo Ayat",
+                        tint = Color.White
+                    )
+                }
 
-                                // Undo coretan terakhir
-                                IconButton(
-                                    onClick = {
-                                        HighlightManager.undoLastStroke(currentPage)
-                                        highlightVersion++
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Outlined.Undo,
-                                        contentDescription = "Urungkan (Undo)",
-                                        tint = Color.White
-                                    )
-                                }
+                // Quick toggle Page Curl vs Standard Swipe
+                IconButton(
+                    onClick = {
+                        pageCurlEnabled = !pageCurlEnabled
+                        prefs.pageCurlEnabled = pageCurlEnabled
+                        Toast.makeText(
+                            context,
+                            if (pageCurlEnabled) "Efek Membalik Kertas (Page Curl) aktif"
+                            else "Mode Geser Standar aktif",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                ) {
+                    Icon(
+                        imageVector = if (pageCurlEnabled) Icons.Outlined.AutoStories else Icons.Outlined.Swipe,
+                        contentDescription = "Ganti Efek Balik Kertas",
+                        tint = if (pageCurlEnabled) Color(0xFF64B5F6) else Color.White
+                    )
+                }
 
-                                // Bersihkan semua coretan di halaman ini
-                                IconButton(
-                                    onClick = {
-                                        HighlightManager.clearPage(currentPage)
-                                        highlightVersion++
-                                        Toast.makeText(
-                                            context,
-                                            "Stabilo halaman $currentPage dibersihkan",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.DeleteSweep,
-                                        contentDescription = "Bersihkan Halaman",
-                                        tint = Color.White
-                                    )
-                                }
+                IconButton(
+                    onClick = {
+                        val added = prefs.toggleBookmark(currentPage)
+                        isBookmarked = added
+                        Toast.makeText(
+                            context,
+                            if (added) "Halaman $currentPage ditambahkan ke Penanda"
+                            else "Penanda halaman $currentPage dihapus",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                ) {
+                    Icon(
+                        imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
+                        contentDescription = "Penanda",
+                        tint = if (isBookmarked) Color(0xFF64B5F6) else Color.White
+                    )
+                }
 
-                                // Selesai menandai
-                                Surface(
-                                    color = QuranColors.PrimaryAccent,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier
-                                        .clickable {
-                                            isHighlightMode = false
-                                            isEraserMode = false
-                                        }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = "Selesai",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = "Selesai",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = Color.White
-                                        )
-                                    }
-                                }
-                            }
+                IconButton(
+                    onClick = {
+                        nightMode = !nightMode
+                        prefs.nightMode = nightMode
+                    }
+                ) {
+                    Icon(
+                        imageVector = if (nightMode) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                        contentDescription = "Mode Malam",
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+
+        // KAPSUL KUAS MELAYANG (Compact Movable Floating Brush Pill):
+        // - Ramping 1 baris (tidak pernah memenuhi layar dan tidak ada teks yang bisa terlipat vertikal)
+        // - Bisa dipindah Atas/Bawah dengan tombol ⇅ atau digeser bebas dengan jari agar tidak pernah menutupi ayat!
+        AnimatedVisibility(
+            visible = isHighlightMode,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(if (pillAtTop) Alignment.TopCenter else Alignment.BottomCenter)
+                .let { mod ->
+                    if (pillAtTop) mod.statusBarsPadding().padding(top = 8.dp)
+                    else mod.navigationBarsPadding().padding(bottom = 38.dp)
+                }
+                .offset {
+                    IntOffset(pillDragOffset.x.roundToInt(), pillDragOffset.y.roundToInt())
+                }
+        ) {
+            Surface(
+                color = Color(0xE622252A),
+                shape = RoundedCornerShape(28.dp),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .wrapContentWidth()
+                    .padding(horizontal = 8.dp)
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            pillDragOffset += dragAmount
                         }
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    // Tombol Pindah Atas / Bawah (⇅) agar tidak menghalangi ayat yang sedang dicoret
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x33FFFFFF))
+                            .clickable {
+                                pillAtTop = !pillAtTop
+                                pillDragOffset = Offset.Zero
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.SwapVert,
+                            contentDescription = "Pindah Posisi Palet Atas/Bawah",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    // 4 Pilihan Warna Kuas Stabilo
+                    HighlightManager.BrushColor.entries.forEach { brushCol ->
+                        val isSelected = !isEraserMode && selectedBrushColor == brushCol
+                        Box(
+                            modifier = Modifier
+                                .size(if (isSelected) 28.dp else 23.dp)
+                                .clip(CircleShape)
+                                .background(Color(brushCol.swatchColor))
+                                .border(
+                                    width = if (isSelected) 2.5.dp else 1.dp,
+                                    color = if (isSelected) Color.White else Color.Black.copy(alpha = 0.35f),
+                                    shape = CircleShape
+                                )
+                                .clickable {
+                                    selectedBrushColor = brushCol
+                                    isEraserMode = false
+                                }
+                        )
+                    }
+
+                    // Mode Penghapus (ketuk coretan untuk hapus)
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(if (isEraserMode) Color(0xFFD32F2F) else Color.Transparent)
+                            .clickable { isEraserMode = !isEraserMode },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AutoFixNormal,
+                            contentDescription = "Hapus Coretan yang Disentuh",
+                            tint = Color.White,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
+                    // Undo coretan terakhir
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                HighlightManager.undoLastStroke(currentPage)
+                                highlightVersion++
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Undo,
+                            contentDescription = "Urungkan (Undo)",
+                            tint = Color.White,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
+                    // Bersihkan semua coretan di halaman ini
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                HighlightManager.clearPage(currentPage)
+                                highlightVersion++
+                                Toast.makeText(
+                                    context,
+                                    "Stabilo halaman $currentPage dibersihkan",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteSweep,
+                            contentDescription = "Bersihkan Halaman",
+                            tint = Color.White,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
+                    // Tombol Selesai (Ikon Centang Bulat Ramping — tidak mungkin terlipat vertikal!)
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(QuranColors.PrimaryAccent)
+                            .clickable {
+                                isHighlightMode = false
+                                isEraserMode = false
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "Selesai",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }

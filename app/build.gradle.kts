@@ -62,7 +62,7 @@ android {
         minSdk = 24
         targetSdk = 34
         versionCode = ciVersionCode
-        versionName = "1.4.0"
+        versionName = "1.4.1"
         buildConfigField("String", "ASSETS_URL", "\"$assetsUrl\"")
     }
 
