@@ -126,10 +126,12 @@ object StrokeVerseMapper {
         val pageWords = QuranTextRepository.pageWords(page) ?: return null
         val layout = PageLayoutAnalyzer.analyze(page) ?: return null
 
-        // rentang x coretan pada tiap baris yang dilewati
+        // Kelompokkan titik coretan berdasarkan nomor baris mushaf
         val xRange = HashMap<Int, FloatArray>()
+        val pointCountPerLine = HashMap<Int, Int>()
         for (pt in stroke.points) {
             val line = layout.lineAt(pt.ny)
+            pointCountPerLine[line] = (pointCountPerLine[line] ?: 0) + 1
             val cur = xRange[line]
             if (cur == null) {
                 xRange[line] = floatArrayOf(pt.nx, pt.nx)
@@ -139,11 +141,21 @@ object StrokeVerseMapper {
             }
         }
 
+        // Jika coretan mendatar sedikit menyenggol baris tetangga (kurang dari 20% titik),
+        // fokuskan hanya pada baris utama agar tidak menarik ayat di baris atas/bawahnya.
+        val maxPtsInSingleLine = pointCountPerLine.values.maxOrNull() ?: 0
+        val lines = xRange.keys.filter { line ->
+            val cnt = pointCountPerLine[line] ?: 0
+            cnt >= max(1, (maxPtsInSingleLine * 0.22f).toInt())
+        }.sorted()
+
         val selected = ArrayList<QuranTextRepository.Word>()
-        val lines = xRange.keys.sorted()
         for (line in lines) {
             val range = xRange[line] ?: continue
-            val lineWords = pageWords.filter { it.line == line }.sortedBy { it.position }
+            // PENTING: Jangan gunakan .sortedBy { it.position } tanpa verseKey!
+            // Di Quran.com API, `position` di-reset kembali ke 1 setiap ganti ayat baru pada baris yang sama.
+            // Urutan asli di `pageWords` sudah kronologis sesuai urutan Mushaf (dari kanan ke kiri).
+            val lineWords = pageWords.filter { it.line == line }
             if (lineWords.isEmpty()) continue
 
             val box = layout.boxes[line]

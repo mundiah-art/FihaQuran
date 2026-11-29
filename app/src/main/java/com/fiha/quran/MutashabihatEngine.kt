@@ -66,7 +66,8 @@ object MutashabihatEngine {
     private class Index(
         val verses: List<VerseEntry>,
         val byKey: HashMap<String, Int>,
-        val grams: HashMap<String, IntArray>
+        val trigrams: HashMap<String, IntArray>,
+        val bigrams: HashMap<String, IntArray>
     )
 
     @Volatile
@@ -189,7 +190,8 @@ object MutashabihatEngine {
 
         val verses = ArrayList<VerseEntry>(order.size)
         val byKey = HashMap<String, Int>(order.size * 2)
-        val gramMap = HashMap<String, ArrayList<Int>>()
+        val trigramMap = HashMap<String, ArrayList<Int>>()
+        val bigramMap = HashMap<String, ArrayList<Int>>()
         for (key in order) {
             val ws = wordsByKey[key] ?: continue
             val tokens = ws.map { w ->
@@ -208,18 +210,27 @@ object MutashabihatEngine {
             val idx = verses.size
             verses.add(entry)
             byKey[key] = idx
+            if (tokens.size >= 2) {
+                val seenBi = HashSet<String>()
+                for (i in 0..tokens.size - 2) {
+                    val bg = tokens[i] + " " + tokens[i + 1]
+                    if (seenBi.add(bg)) bigramMap.getOrPut(bg) { ArrayList() }.add(idx)
+                }
+            }
             if (tokens.size >= 3) {
-                val seen = HashSet<String>()
+                val seenTri = HashSet<String>()
                 for (i in 0..tokens.size - 3) {
-                    val g = tokens[i] + " " + tokens[i + 1] + " " + tokens[i + 2]
-                    if (seen.add(g)) gramMap.getOrPut(g) { ArrayList() }.add(idx)
+                    val tg = tokens[i] + " " + tokens[i + 1] + " " + tokens[i + 2]
+                    if (seenTri.add(tg)) trigramMap.getOrPut(tg) { ArrayList() }.add(idx)
                 }
             }
         }
-        val grams = HashMap<String, IntArray>(gramMap.size * 2)
-        for ((g, l) in gramMap) grams[g] = l.toIntArray()
+        val trigrams = HashMap<String, IntArray>(trigramMap.size * 2)
+        for ((g, l) in trigramMap) trigrams[g] = l.toIntArray()
+        val bigrams = HashMap<String, IntArray>(bigramMap.size * 2)
+        for ((g, l) in bigramMap) bigrams[g] = l.toIntArray()
 
-        val built = Index(verses, byKey, grams)
+        val built = Index(verses, byKey, trigrams, bigrams)
         index = built
         return built
     }
@@ -234,13 +245,27 @@ object MutashabihatEngine {
         val mapped = StrokeVerseMapper.map(page, stroke) ?: return null
         if (mapped.words.isEmpty()) return null
 
-        val selectedKeys = mapped.words.map { it.verseKey }.distinct()
-        var qWords = mapped.words.map { it.text }
+        // Jika satu baris mushaf berisi lebih dari 1 ayat dan ujung kuas tidak sengaja menyenggol
+        // 1 kata milik ayat tetangga (misal 4 kata di ayat A dan cuma 1 kata di ayat B),
+        // saring agar fokus pada ayat utama yang benar-benar dicoret!
+        val countByVerse = mapped.words.groupingBy { it.verseKey }.eachCount()
+        val dominantCount = countByVerse.values.maxOrNull() ?: 1
+        val filteredWords = if (countByVerse.size > 1 && dominantCount >= 2) {
+            mapped.words.filter { w ->
+                val c = countByVerse[w.verseKey] ?: 0
+                c >= 2 && c >= (dominantCount * 0.35f).toInt()
+            }.ifEmpty { mapped.words }
+        } else {
+            mapped.words
+        }
+
+        val selectedKeys = filteredWords.map { it.verseKey }.distinct()
+        var qWords = filteredWords.map { it.text }
         var qTokens = qWords.map { normalizedOrSelf(it) }
         var wholeVerse = false
 
-        // Coretan terlalu pendek (< 3 kata) -> bandingkan seluruh ayat yang tersentuh
-        if (qTokens.size < 3) {
+        // Hanya jika pengguna hanya mengetuk 1 kata tunggal (< 2 kata), perluas ke seluruh ayat yang diketuk
+        if (qTokens.size < 2) {
             val ws = ArrayList<String>()
             for (k in selectedKeys) idx.byKey[k]?.let { ws.addAll(idx.verses[it].words) }
             if (ws.isNotEmpty()) {
@@ -250,14 +275,13 @@ object MutashabihatEngine {
             }
         }
 
-        // Token dari seluruh ayat yang tersentuh (dipakai saat menyorot kata yang sama pada pasangan kitab Huffaz)
-        val fullSelectedTokens = buildList {
-            for (k in selectedKeys) {
-                idx.byKey[k]?.let { addAll(idx.verses[it].tokens) }
-            }
-        }.ifEmpty { qTokens }
+        val m = qTokens.size
+        val minRequiredMatch = min(2, m)
 
-        // 1. Ambil daftar pasangan ayat dari dataset Waqar144 / Qari Idrees Al-Asim
+        // 1. Cek pasangan dari Rujukan Kitab Huffaz (Waqar144 / Qari Idrees Al-Asim):
+        //    PENTING: Hanya tampilkan Rujukan Huffaz jika ayat rujukan tersebut MEMANG memiliki kemiripan
+        //    dengan frasa yang sedang Anda coret (`qTokens`), dan HANYA sorot merah kata-kata yang cocok
+        //    dengan `qTokens` (jangan pernah menyorot kata lain di luar frasa yang dicoret!).
         val curated = ensureCuratedMap(context)
         val curatedTargetKeys = LinkedHashSet<String>()
         for (sk in selectedKeys) {
@@ -271,12 +295,13 @@ object MutashabihatEngine {
         for (targetKey in curatedTargetKeys) {
             val vi = idx.byKey[targetKey] ?: continue
             val v = idx.verses[vi]
-            // Sorot kata yang sama dengan coretan, atau jika tidak ada, dengan seluruh ayat yang tersentuh
-            var matchedIdx = lcsMatchedIndices(qTokens, v.tokens)
-            if (matchedIdx.size < 2) {
-                matchedIdx = lcsMatchedIndices(fullSelectedTokens, v.tokens)
-            }
-            val denom = min(fullSelectedTokens.size, v.tokens.size).coerceAtLeast(1)
+            val matchedIdx = lcsMatchedIndices(qTokens, v.tokens)
+            // Jika pengguna mencoret bagian ayat tertentu (bukan seluruh ayat),
+            // pastikan rujukan Huffaz tersebut memang mengandung kata yang dicoret!
+            if (!wholeVerse && matchedIdx.size < minRequiredMatch) continue
+            if (matchedIdx.isEmpty()) continue
+
+            val denom = min(qTokens.size, v.tokens.size).coerceAtLeast(1)
             val lcsScore = (matchedIdx.size.toFloat() / denom).coerceIn(0.35f, 0.99f)
             matches.add(
                 Match(
@@ -288,22 +313,25 @@ object MutashabihatEngine {
             )
             addedKeys.add(v.key)
         }
+        matches.sortByDescending { it.score }
 
-        // 2. Pencocokan frasa 3-kata & LCS lokal untuk frasa yang digaris stabilo
-        val m = qTokens.size
+        // 2. Pencocokan frasa (3-gram & 2-gram) + LCS atas seluruh 6.236 ayat Al-Qur'an
+        //    untuk menemukan semua ayat yang memiliki lafaz sama/mirip dengan frasa yang dicoret (`qTokens`)
         val candidates = HashMap<Int, Int>()
-        val qGramCount = max(0, m - 2)
         if (m >= 3) {
-            val seen = HashSet<String>()
+            val seenTri = HashSet<String>()
             for (i in 0..m - 3) {
-                val g = qTokens[i] + " " + qTokens[i + 1] + " " + qTokens[i + 2]
-                if (!seen.add(g)) continue
-                idx.grams[g]?.forEach { v -> candidates[v] = (candidates[v] ?: 0) + 1 }
+                val tg = qTokens[i] + " " + qTokens[i + 1] + " " + qTokens[i + 2]
+                if (!seenTri.add(tg)) continue
+                idx.trigrams[tg]?.forEach { v -> candidates[v] = (candidates[v] ?: 0) + 3 }
             }
-        } else {
-            val q = qTokens.joinToString(" ")
-            for ((i, v) in idx.verses.withIndex()) {
-                if (" ${v.tokens.joinToString(" ")} ".contains(" $q ")) candidates[i] = 1
+        }
+        if (m >= 2) {
+            val seenBi = HashSet<String>()
+            for (i in 0..m - 2) {
+                val bg = qTokens[i] + " " + qTokens[i + 1]
+                if (!seenBi.add(bg)) continue
+                idx.bigrams[bg]?.forEach { v -> candidates[v] = (candidates[v] ?: 0) + 1 }
             }
         }
 
@@ -311,27 +339,31 @@ object MutashabihatEngine {
         val ranked = candidates.entries
             .filter { idx.verses[it.key].key !in selfSet && idx.verses[it.key].key !in addedKeys }
             .sortedByDescending { it.value }
-            .take(60)
+            .take(80)
 
         val algorithmicMatches = ArrayList<Match>()
-        for ((vi, cnt) in ranked) {
+        for ((vi, _) in ranked) {
             val v = idx.verses[vi]
             val matchedIdx = lcsMatchedIndices(qTokens, v.tokens)
             val lcs = matchedIdx.size
-            if (lcs < min(3, m)) continue
-            val coverage = if (qGramCount > 0) min(1f, cnt.toFloat() / qGramCount) else 1f
-            val score = 0.7f * (lcs.toFloat() / m) + 0.3f * coverage
-            if (score < 0.3f) continue
+            if (lcs < minRequiredMatch) continue
+            // Pastikan minimal ada 2 kata berurutan (atau seluruh 2 kata jika m == 2) yang cocok
+            val ratio = lcs.toFloat() / m.coerceAtLeast(1)
+            if (m >= 4 && lcs < 2) continue
+            if (ratio < 0.34f && lcs < 3) continue
             algorithmicMatches.add(
                 Match(
                     verse = v,
-                    score = score,
+                    score = ratio.coerceIn(0.25f, 1.0f),
                     isCuratedHuffaz = false,
                     words = v.words.mapIndexed { i, w -> CandidateWord(w, i in matchedIdx) }
                 )
             )
         }
-        algorithmicMatches.sortByDescending { it.score }
+        algorithmicMatches.sortWith(
+            compareByDescending<Match> { it.words.count { w -> w.matched } }
+                .thenByDescending { it.score }
+        )
         matches.addAll(algorithmicMatches)
 
         return Result(
@@ -339,7 +371,7 @@ object MutashabihatEngine {
             queryWords = qWords,
             lines = mapped.lines,
             usedWholeVerse = wholeVerse,
-            matches = matches.take(12)
+            matches = matches.take(15)
         )
     }
 
