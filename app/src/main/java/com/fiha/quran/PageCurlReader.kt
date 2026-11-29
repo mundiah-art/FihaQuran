@@ -35,7 +35,9 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.core.content.res.ResourcesCompat
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -85,6 +87,7 @@ fun InteractivePageCurlReader(
     selectedBrushColor: HighlightManager.BrushColor,
     highlightVersion: Int,
     onHighlightsModified: () -> Unit,
+    onStrokeSelected: (HighlightManager.BrushStroke) -> Unit = {},
     getCachedBitmap: (Int) -> Bitmap?,
     loadPageBitmap: suspend (Int) -> Bitmap?,
     onPageChanged: (Int) -> Unit,
@@ -92,7 +95,12 @@ fun InteractivePageCurlReader(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val density = LocalDensity.current.density
+    val mushafTypeface = remember(context) {
+        runCatching { ResourcesCompat.getFont(context, R.font.mushaf_arabic) }.getOrNull()
+            ?: Typeface.create(Typeface.SERIF, Typeface.BOLD)
+    }
 
     var cacheVersion by remember { mutableIntStateOf(0) }
 
@@ -163,10 +171,11 @@ fun InteractivePageCurlReader(
                 strokeWidth = 1f * density
             }
         }
-        val footerMainTextPaint = remember {
+        val footerMainTextPaint = remember(mushafTypeface) {
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 textAlign = Paint.Align.CENTER
-                typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                typeface = mushafTypeface
+                isFakeBoldText = true
             }
         }
         val dstRect = remember { Rect() }
@@ -286,17 +295,31 @@ fun InteractivePageCurlReader(
                                 change.consume()
                             }
 
-                            // Jari dilepas -> simpan coretan kuas organik permanen
+                            // Jari dilepas -> jika hanya tap di atas coretan lama, buka popup Ayat Mirip!
                             if (!isEraserMode && activeBrushRawPoints.isNotEmpty()) {
-                                val finalStroke = HighlightManager.buildGuidedOrganicStroke(
-                                    activeBrushRawPoints.toList(),
-                                    selectedBrushColor.id
-                                )
-                                activeBrushRawPoints.clear()
-                                livePreviewStroke = null
-                                if (finalStroke != null) {
-                                    HighlightManager.addStroke(currentPage, finalStroke)
-                                    onHighlightsModified()
+                                val firstPt = activeBrushRawPoints.first()
+                                val lastPt = activeBrushRawPoints.last()
+                                val dragSpan = hypot(lastPt.first - firstPt.first, lastPt.second - firstPt.second)
+                                val existingHit = if (dragSpan < 0.015f) {
+                                    HighlightManager.findStrokeAt(currentPage, firstPt.first, firstPt.second)
+                                } else null
+
+                                if (existingHit != null) {
+                                    activeBrushRawPoints.clear()
+                                    livePreviewStroke = null
+                                    onStrokeSelected(existingHit)
+                                } else {
+                                    val finalStroke = HighlightManager.buildGuidedOrganicStroke(
+                                        activeBrushRawPoints.toList(),
+                                        selectedBrushColor.id
+                                    )
+                                    activeBrushRawPoints.clear()
+                                    livePreviewStroke = null
+                                    if (finalStroke != null) {
+                                        HighlightManager.addStroke(currentPage, finalStroke)
+                                        onHighlightsModified()
+                                        onStrokeSelected(finalStroke)
+                                    }
                                 }
                             } else {
                                 activeBrushRawPoints.clear()
@@ -415,7 +438,15 @@ fun InteractivePageCurlReader(
                         }
 
                         if (!isDraggingCurl && !isPinching && hypot(totalDx, totalDy) <= touchSlop) {
-                            onSingleTap()
+                            val tapNorm = screenToNormalizedPage(downPos)
+                            val tappedStroke = if (tapNorm != null) {
+                                HighlightManager.findStrokeAt(currentPage, tapNorm.first, tapNorm.second)
+                            } else null
+                            if (tappedStroke != null) {
+                                onStrokeSelected(tappedStroke)
+                            } else {
+                                onSingleTap()
+                            }
                         } else if (isDraggingCurl && curlDirection != 0) {
                             val vx = velocityTracker.calculateVelocity().x
                             val startPt = touchPoint

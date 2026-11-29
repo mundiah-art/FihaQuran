@@ -204,11 +204,12 @@ private fun ReaderScreen(
     var nightMode by remember { mutableStateOf(prefs.nightMode) }
     var isBookmarked by remember(currentPage) { mutableStateOf(prefs.isBookmarked(currentPage)) }
 
-    // States untuk Mode Stabilo Kuas Organik
+    // States untuk Mode Stabilo Kuas Organik & Popup Ayat Mirip (Mutasyabihat)
     var isHighlightMode by remember { mutableStateOf(false) }
     var isEraserMode by remember { mutableStateOf(false) }
     var selectedBrushColor by remember { mutableStateOf(HighlightManager.BrushColor.YELLOW) }
     var highlightVersion by remember { mutableIntStateOf(0) }
+    var inspectedStroke by remember { mutableStateOf<HighlightManager.BrushStroke?>(null) }
     var pillAtTop by remember { mutableStateOf(false) }
     var pillDragOffset by remember { mutableStateOf(Offset.Zero) }
 
@@ -252,6 +253,7 @@ private fun ReaderScreen(
                 selectedBrushColor = selectedBrushColor,
                 highlightVersion = highlightVersion,
                 onHighlightsModified = { highlightVersion++ },
+                onStrokeSelected = { stroke -> inspectedStroke = stroke },
                 getCachedBitmap = getCachedBitmap,
                 loadPageBitmap = loadPageBitmap,
                 onPageChanged = { newPage ->
@@ -279,12 +281,33 @@ private fun ReaderScreen(
                         selectedBrushColor = selectedBrushColor,
                         highlightVersion = highlightVersion,
                         onHighlightsModified = { highlightVersion++ },
+                        onStrokeSelected = { stroke -> inspectedStroke = stroke },
                         getCachedBitmap = getCachedBitmap,
                         loadPageBitmap = loadPageBitmap,
                         onSingleTap = { showBars = !showBars }
                     )
                 }
             }
+        }
+
+        // Popup Bottom Sheet Ayat Mirip (Mutasyabihat) & Catatan Groq AI
+        val activeInspected = inspectedStroke
+        if (activeInspected != null) {
+            StrokeInfoSheet(
+                page = currentPage,
+                stroke = activeInspected,
+                prefs = prefs,
+                onOpenPage = { targetPage ->
+                    inspectedStroke = null
+                    currentPage = targetPage
+                    prefs.lastPage = targetPage
+                    isBookmarked = prefs.isBookmarked(targetPage)
+                    if (!pageCurlEnabled) {
+                        scope.launch { pagerState.scrollToPage(targetPage - 1) }
+                    }
+                },
+                onDismiss = { inspectedStroke = null }
+            )
         }
 
         // Top Bar Overlay (Hanya muncul saat showBars == true dan TIDAK sedang mode stabilo,
@@ -630,6 +653,7 @@ private fun MushafPageView(
     selectedBrushColor: HighlightManager.BrushColor,
     highlightVersion: Int,
     onHighlightsModified: () -> Unit,
+    onStrokeSelected: (HighlightManager.BrushStroke) -> Unit = {},
     getCachedBitmap: (Int) -> Bitmap?,
     loadPageBitmap: suspend (Int) -> Bitmap?,
     onSingleTap: () -> Unit
@@ -788,15 +812,32 @@ private fun MushafPageView(
                                         }
 
                                         if (!isEraserMode && activeRawPoints.isNotEmpty()) {
-                                            val finalStroke = HighlightManager.buildGuidedOrganicStroke(
-                                                activeRawPoints.toList(),
-                                                selectedBrushColor.id
+                                            val firstPt = activeRawPoints.first()
+                                            val lastPt = activeRawPoints.last()
+                                            val dragSpan = kotlin.math.hypot(
+                                                lastPt.first - firstPt.first,
+                                                lastPt.second - firstPt.second
                                             )
-                                            activeRawPoints.clear()
-                                            livePreviewStroke = null
-                                            if (finalStroke != null) {
-                                                HighlightManager.addStroke(pageNumber, finalStroke)
-                                                onHighlightsModified()
+                                            val existingHit = if (dragSpan < 0.015f) {
+                                                HighlightManager.findStrokeAt(pageNumber, firstPt.first, firstPt.second)
+                                            } else null
+
+                                            if (existingHit != null) {
+                                                activeRawPoints.clear()
+                                                livePreviewStroke = null
+                                                onStrokeSelected(existingHit)
+                                            } else {
+                                                val finalStroke = HighlightManager.buildGuidedOrganicStroke(
+                                                    activeRawPoints.toList(),
+                                                    selectedBrushColor.id
+                                                )
+                                                activeRawPoints.clear()
+                                                livePreviewStroke = null
+                                                if (finalStroke != null) {
+                                                    HighlightManager.addStroke(pageNumber, finalStroke)
+                                                    onHighlightsModified()
+                                                    onStrokeSelected(finalStroke)
+                                                }
                                             }
                                         } else {
                                             activeRawPoints.clear()
@@ -844,8 +885,8 @@ private fun MushafPageView(
         ) {
             Text(
                 text = arabicFooter,
-                fontSize = 13.5.sp,
-                fontFamily = FontFamily.Serif,
+                fontSize = 14.sp,
+                fontFamily = MushafArabicFontFamily,
                 fontWeight = FontWeight.Bold,
                 color = if (nightMode) Color(0xFFE6E1D2) else Color(0xFF2D261C)
             )

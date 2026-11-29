@@ -1,0 +1,402 @@
+package com.fiha.quran
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** Font khusus Al-Qur'an Rasm Uthmani (Amiri Quran) yang dibundel di dalam APK agar tidak ikut font bawaan HP (HyperOS/dll). */
+val MushafArabicFontFamily = FontFamily(Font(R.font.mushaf_arabic))
+
+private sealed interface InfoState {
+    data object Checking : InfoState
+    data class NeedText(val have: Int) : InfoState
+    data class Downloading(val done: Int, val total: Int) : InfoState
+    data object Analyzing : InfoState
+    data class Ready(val result: MutashabihatEngine.Result) : InfoState
+    data class Failed(val message: String) : InfoState
+}
+
+private fun surahName(n: Int): String =
+    QuranData.SURAHS.getOrNull(n - 1)?.name ?: "Surat $n"
+
+private fun verseLabel(key: String): String {
+    val parts = key.split(":")
+    val s = parts.getOrNull(0)?.toIntOrNull() ?: return key
+    return "QS. ${surahName(s)} ($key)"
+}
+
+/**
+ * Menyimpan catatan hafalan pribadi per coretan stabilo di `/sdcard/FihaQuran/notes/stroke_<id>.txt`.
+ */
+object StrokeNoteStore {
+    private val notesDir: File
+        get() = File(Storage.root, "notes")
+
+    private fun noteFile(strokeId: Long): File =
+        File(notesDir, "stroke_$strokeId.txt")
+
+    fun loadNote(strokeId: Long): String {
+        val f = noteFile(strokeId)
+        return if (f.exists()) runCatching { f.readText() }.getOrDefault("") else ""
+    }
+
+    fun saveNote(strokeId: Long, text: String) {
+        runCatching {
+            if (!notesDir.exists()) notesDir.mkdirs()
+            val f = noteFile(strokeId)
+            if (text.isBlank()) {
+                if (f.exists()) f.delete()
+            } else {
+                f.writeText(text)
+            }
+        }
+    }
+}
+
+/**
+ * Popup "Ayat Mirip (Mutasyabihat)":
+ * - Menampilkan lafaz ayat yang distabilo dengan font khusus Mushaf (Amiri Quran).
+ * - Menampilkan daftar ayat lain di Al-Qur'an yang memiliki kemiripan lafaz/frasa.
+ * - Kata-kata yang SAMA / MIRIP dengan yang distabilo justru disorot warna MERAH TEBAL mencolok
+ *   agar mata langsung menangkap bagian yang mirip dalam sekejap.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StrokeInfoSheet(
+    page: Int,
+    stroke: HighlightManager.BrushStroke,
+    prefs: Prefs,
+    onOpenPage: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var state by remember { mutableStateOf<InfoState>(InfoState.Checking) }
+    var retry by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(stroke.id, retry) {
+        val ready = withContext(Dispatchers.IO) { QuranTextRepository.isComplete() }
+        if (!ready) {
+            state = InfoState.NeedText(withContext(Dispatchers.IO) { QuranTextRepository.availableCount() })
+            return@LaunchedEffect
+        }
+        state = InfoState.Analyzing
+        var err: String? = null
+        val result = try {
+            withContext(Dispatchers.Default) { MutashabihatEngine.analyze(page, stroke) }
+        } catch (e: Throwable) {
+            err = e.message ?: e.javaClass.simpleName
+            null
+        }
+        state = if (result != null) {
+            InfoState.Ready(result)
+        } else {
+            InfoState.Failed(
+                err ?: "Coretan tidak bisa dipetakan ke ayat. Coba sapu tepat di atas baris teks ayat."
+            )
+        }
+    }
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color.White
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            Text(
+                text = "Ayat Mirip (Mutasyabihat)",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Medium,
+                color = QuranColors.TextPrimary
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            when (val s = state) {
+                InfoState.Checking, InfoState.Analyzing -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.5.dp,
+                            color = QuranColors.PrimaryAccent
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("Mencari kemiripan ayat…", fontSize = 14.sp, color = QuranColors.TextSecondary)
+                    }
+                }
+
+                is InfoState.NeedText -> {
+                    Text(
+                        text = "Untuk mendeteksi kalimat ayat yang distabilo dan mencari kemiripannya di seluruh Al-Qur'an (secara offline), " +
+                            "unduh data teks 604 halaman sekali saja (~2 MB) ke:\n${QuranTextRepository.textDir.absolutePath}\n\n" +
+                            "Tersedia: ${s.have} / ${QuranData.TOTAL_PAGES} halaman.",
+                        fontSize = 14.sp,
+                        color = QuranColors.TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                state = InfoState.Downloading(0, QuranData.TOTAL_PAGES)
+                                val failed = QuranTextRepository.downloadAll { d, t ->
+                                    state = InfoState.Downloading(d, t)
+                                }
+                                MutashabihatEngine.invalidate()
+                                if (failed > 0) {
+                                    state = InfoState.Failed(
+                                        "$failed halaman gagal diunduh. Periksa koneksi internet lalu tekan Coba Lagi."
+                                    )
+                                } else {
+                                    retry++
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Unduh Data Teks Al-Qur'an (Sekali Saja)")
+                    }
+                }
+
+                is InfoState.Downloading -> {
+                    Text(
+                        text = "Mengunduh data teks: ${s.done} / ${s.total} halaman",
+                        fontSize = 14.sp,
+                        color = QuranColors.TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { if (s.total > 0) (s.done.toFloat() / s.total).coerceIn(0f, 1f) else 0f },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = QuranColors.PrimaryAccent
+                    )
+                }
+
+                is InfoState.Failed -> {
+                    Text(text = s.message, fontSize = 14.sp, color = Color(0xFFD32F2F))
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = { retry++ },
+                        colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("Coba Lagi")
+                    }
+                }
+
+                is InfoState.Ready -> ReadyContent(
+                    strokeId = stroke.id,
+                    result = s.result,
+                    onOpenPage = onOpenPage
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadyContent(
+    strokeId: Long,
+    result: MutashabihatEngine.Result,
+    onOpenPage: (Int) -> Unit
+) {
+    var personalNote by remember(strokeId) { mutableStateOf(StrokeNoteStore.loadNote(strokeId)) }
+
+    Text(
+        text = "Kalimat Ayat yang Distabilo",
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = QuranColors.TextSecondary
+    )
+    Text(
+        text = result.queryKeys.joinToString(", ") { verseLabel(it) } +
+            "  •  Baris ${result.lines.joinToString(", ")}",
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Medium,
+        color = QuranColors.PrimaryAccent,
+        modifier = Modifier.padding(top = 2.dp)
+    )
+
+    // Lafaz yang distabilo dengan Font Mushaf & warna merah tebal agar selaras dengan sorotan di bawah
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        Text(
+            text = result.queryWords.joinToString(" "),
+            fontFamily = MushafArabicFontFamily,
+            fontSize = 23.sp,
+            lineHeight = 44.sp,
+            color = Color(0xFFC62828),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp)
+                .background(Color(0xFFFFF9C4), RoundedCornerShape(8.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        )
+    }
+
+    if (result.usedWholeVerse) {
+        Text(
+            text = "Coretan pendek (1–2 kata), menampilkan seluruh ayat yang tersentuh.",
+            fontSize = 12.sp,
+            color = QuranColors.TextSecondary,
+            modifier = Modifier.padding(top = 6.dp)
+        )
+    }
+
+    Spacer(modifier = Modifier.height(10.dp))
+
+    // Kolom catatan pribadi penghafal (opsional, otomatis tersimpan saat diketik)
+    OutlinedTextField(
+        value = personalNote,
+        onValueChange = {
+            personalNote = it
+            StrokeNoteStore.saveNote(strokeId, it)
+        },
+        label = { Text("Catatan Hafalan Pribadi (Opsional)", fontSize = 12.5.sp) },
+        placeholder = { Text("Tulis pengingat/catatan untuk ayat ini…", fontSize = 12.5.sp) },
+        modifier = Modifier.fillMaxWidth()
+    )
+
+    Spacer(modifier = Modifier.height(14.dp))
+    HorizontalDivider(thickness = 0.5.dp, color = QuranColors.DividerColor)
+    Spacer(modifier = Modifier.height(10.dp))
+
+    Text(
+        text = "Ayat Lain yang Mirip (${result.matches.size})",
+        fontSize = 15.sp,
+        fontWeight = FontWeight.Medium,
+        color = QuranColors.TextPrimary
+    )
+
+    if (result.matches.isEmpty()) {
+        Text(
+            text = "Tidak ditemukan ayat lain dengan kemiripan frasa langsung.",
+            fontSize = 14.sp,
+            color = QuranColors.TextSecondary,
+            modifier = Modifier.padding(top = 6.dp)
+        )
+    } else {
+        Text(
+            text = "Kata berwarna MERAH = bagian lafaz yang SAMA/MIRIP dengan yang Anda stabilo. Ketuk ayat untuk membuka halamannya.",
+            fontSize = 12.sp,
+            color = QuranColors.TextSecondary,
+            modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+        )
+        result.matches.forEach { match ->
+            // JUSTU KATA YANG COCOK (w.matched == true) YANG DISOROT MERAH MENCOLOK!
+            val annotated = buildAnnotatedString {
+                match.words.forEachIndexed { i, w ->
+                    if (i > 0) append(" ")
+                    if (w.matched) {
+                        withStyle(
+                            SpanStyle(
+                                color = Color(0xFFD32F2F),
+                                background = Color(0xFFFFF59D),
+                                fontWeight = FontWeight.Bold
+                            )
+                        ) {
+                            append(w.text)
+                        }
+                    } else {
+                        withStyle(
+                            SpanStyle(
+                                color = Color(0xFF424242)
+                            )
+                        ) {
+                            append(w.text)
+                        }
+                    }
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 5.dp)
+                    .background(Color(0xFFF5F7F9), RoundedCornerShape(10.dp))
+                    .clickable { onOpenPage(match.verse.page) }
+                    .padding(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = verseLabel(match.verse.key),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = QuranColors.PrimaryAccent
+                    )
+                    Text(
+                        text = "Hal. ${match.verse.page}  •  Kemiripan ${(match.score * 100).toInt()}%",
+                        fontSize = 12.sp,
+                        color = QuranColors.TextSecondary
+                    )
+                }
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                    Text(
+                        text = annotated,
+                        fontFamily = MushafArabicFontFamily,
+                        fontSize = 22.sp,
+                        lineHeight = 42.sp,
+                        color = QuranColors.TextPrimary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                    )
+                }
+            }
+        }
+    }
+}

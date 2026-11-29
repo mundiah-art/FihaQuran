@@ -160,6 +160,20 @@ object HighlightManager {
     }
 
     /**
+     * Mencari coretan stabilo yang berada pada koordinat halaman ternormalisasi `(nx, ny)`.
+     */
+    @Synchronized
+    fun findStrokeAt(page: Int, nx: Float, ny: Float): BrushStroke? {
+        val current = memoryCache.getOrPut(page) { getStrokes(page).toMutableList() }
+        return current.lastOrNull { stroke ->
+            val radius = max(stroke.thicknessNorm * 0.95f, 0.032f)
+            stroke.points.any { pt ->
+                hypot(pt.nx - nx, pt.ny - ny) <= radius
+            }
+        }
+    }
+
+    /**
      * Menghapus coretan yang disentuh pada koordinat halaman ternormalisasi `(nx, ny)`.
      * @return true jika ada coretan yang terhapus.
      */
