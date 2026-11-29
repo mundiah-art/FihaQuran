@@ -18,6 +18,18 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean(KEY_PAGE_CURL, true)
         set(value) = sp.edit().putBoolean(KEY_PAGE_CURL, value).apply()
 
+    /**
+     * Pilihan Tipe / Edisi Halaman Mushaf:
+     * - `"classic"` (Default): Mushaf Madinah Classic (1405H / King Fahd Classic Image Layout)
+     * - `"v2_1421h"`: Mushaf Madinah KFGQPC V2 (Cetakan 1421H Madani - QPC V2 Page Glyph Font)
+     */
+    var mushafLayout: String
+        get() = sp.getString(KEY_MUSHAF_LAYOUT, LAYOUT_CLASSIC) ?: LAYOUT_CLASSIC
+        set(value) = sp.edit().putString(KEY_MUSHAF_LAYOUT, value).apply()
+
+    val isV2Layout: Boolean
+        get() = mushafLayout == LAYOUT_V2_1421H
+
     private fun rawBookmarks(): Set<String> = sp.getStringSet(KEY_BOOKMARKS, null) ?: emptySet()
 
     fun bookmarks(): List<Int> = rawBookmarks().mapNotNull { it.toIntOrNull() }.sorted()
@@ -33,10 +45,14 @@ class Prefs(ctx: Context) {
         return added
     }
 
-    private companion object {
-        const val KEY_LAST_PAGE = "last_page"
-        const val KEY_NIGHT = "night_mode"
-        const val KEY_PAGE_CURL = "page_curl_enabled"
-        const val KEY_BOOKMARKS = "bookmarks"
+    companion object {
+        const val LAYOUT_CLASSIC = "classic"
+        const val LAYOUT_V2_1421H = "v2_1421h"
+
+        private const val KEY_LAST_PAGE = "last_page"
+        private const val KEY_NIGHT = "night_mode"
+        private const val KEY_PAGE_CURL = "page_curl_enabled"
+        private const val KEY_MUSHAF_LAYOUT = "mushaf_layout_edition"
+        private const val KEY_BOOKMARKS = "bookmarks"
     }
 }

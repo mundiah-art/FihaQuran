@@ -37,8 +37,11 @@ object PageLayoutAnalyzer {
     @Synchronized
     fun analyze(page: Int): Layout? {
         cache[page]?.let { return it }
-        val file = Storage.pageFile(page)
-        if (!file.exists()) return null
+        val file = when {
+            Storage.v2PageFile(page).exists() -> Storage.v2PageFile(page)
+            Storage.pageFile(page).exists() -> Storage.pageFile(page)
+            else -> return null
+        }
         val gridLines = if (page <= 2) 8 else 15
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

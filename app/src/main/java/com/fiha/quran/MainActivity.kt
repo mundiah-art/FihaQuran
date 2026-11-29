@@ -270,7 +270,8 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
             requestStoragePermission()
             return
         }
-        if (!Storage.pageFile(page).exists()) {
+        // Untuk mode V2 (1421H Madani), halaman yang belum ada akan di-render/diunduh otomatis saat dibuka
+        if (!prefs.isV2Layout && !Storage.pageFile(page).exists()) {
             if (!AssetDownloader.isRunning) {
                 Toast.makeText(this, "Mengunduh halaman mushaf terlebih dahulu…", Toast.LENGTH_SHORT).show()
                 startAssetDownload()

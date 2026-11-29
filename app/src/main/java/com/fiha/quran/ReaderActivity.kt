@@ -152,16 +152,20 @@ class ReaderActivity : ComponentActivity() {
         bitmapCache.get(page)?.let { return it }
         return withContext(Dispatchers.IO) {
             bitmapCache.get(page)?.let { return@withContext it }
-            val file = Storage.pageFile(page)
-            if (!file.exists()) return@withContext null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.path, bounds)
-            var sample = 1
-            while (bounds.outWidth / (sample * 2) >= reqWidth) sample *= 2
-            val bmp = BitmapFactory.decodeFile(
-                file.path,
-                BitmapFactory.Options().apply { inSampleSize = sample }
-            )
+            val bmp = if (prefs.isV2Layout) {
+                QpcV2PageRenderer.loadOrRenderPage(this@ReaderActivity, page, reqWidth)
+            } else {
+                val file = Storage.pageFile(page)
+                if (!file.exists()) return@withContext null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.path, bounds)
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= reqWidth) sample *= 2
+                BitmapFactory.decodeFile(
+                    file.path,
+                    BitmapFactory.Options().apply { inSampleSize = sample }
+                )
+            }
             if (bmp != null) bitmapCache.put(page, bmp)
             bmp
         }

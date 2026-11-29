@@ -2,6 +2,7 @@ package com.fiha.quran
 
 import android.Manifest
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -10,6 +11,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,16 +33,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -47,33 +55,42 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 
 /**
  * Halaman Pengaturan Penuh (Full-Screen Activity) lengkap dengan:
@@ -88,8 +105,10 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
     private lateinit var prefs: Prefs
     private var pageCurlEnabled by mutableStateOf(true)
     private var nightMode by mutableStateOf(false)
+    private var mushafLayout by mutableStateOf(Prefs.LAYOUT_CLASSIC)
     private var hasPermission by mutableStateOf(false)
     private var availablePages by mutableIntStateOf(0)
+    private var v2AvailablePages by mutableIntStateOf(1)
     private var highlightedPagesCount by mutableIntStateOf(0)
     private var downloadState by mutableStateOf(AssetDownloader.state)
     private var updateState by mutableStateOf(AppUpdater.UpdateState())
@@ -105,8 +124,10 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
                 FullScreenSettingsView(
                     pageCurlEnabled = pageCurlEnabled,
                     nightMode = nightMode,
+                    mushafLayout = mushafLayout,
                     hasPermission = hasPermission,
                     availablePages = availablePages,
+                    v2AvailablePages = v2AvailablePages,
                     highlightedPagesCount = highlightedPagesCount,
                     downloadState = downloadState,
                     onBack = { finish() },
@@ -118,6 +139,20 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
                         prefs.nightMode = enabled
                         nightMode = enabled
                         QuranColors.isDark = enabled
+                    },
+                    onSelectMushafLayout = { layout ->
+                        prefs.mushafLayout = layout
+                        mushafLayout = layout
+                    },
+                    onOpenSamplePage604 = {
+                        prefs.lastPage = 604
+                        startActivity(
+                            Intent(this@SettingsActivity, ReaderActivity::class.java)
+                                .putExtra(ReaderActivity.EXTRA_PAGE, 604)
+                        )
+                    },
+                    onRefreshV2Count = {
+                        v2AvailablePages = if (hasPermission) Storage.v2AvailableCount().coerceAtLeast(1) else 1
                     },
                     onCheckUpdates = {
                         showUpdateDialog = true
@@ -184,9 +219,11 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
     private fun refreshState() {
         pageCurlEnabled = prefs.pageCurlEnabled
         nightMode = prefs.nightMode
+        mushafLayout = prefs.mushafLayout
         QuranColors.isDark = nightMode
         hasPermission = Storage.hasPermission(this)
         availablePages = if (hasPermission) Storage.availableCount() else 0
+        v2AvailablePages = if (hasPermission) Storage.v2AvailableCount().coerceAtLeast(1) else 1
         highlightedPagesCount = if (hasPermission) HighlightManager.listHighlightedPages().size else 0
         downloadState = AssetDownloader.state
     }
@@ -220,13 +257,18 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
 private fun FullScreenSettingsView(
     pageCurlEnabled: Boolean,
     nightMode: Boolean,
+    mushafLayout: String,
     hasPermission: Boolean,
     availablePages: Int,
+    v2AvailablePages: Int,
     highlightedPagesCount: Int,
     downloadState: AssetDownloader.State,
     onBack: () -> Unit,
     onTogglePageCurl: (Boolean) -> Unit,
     onToggleNightMode: (Boolean) -> Unit,
+    onSelectMushafLayout: (String) -> Unit,
+    onOpenSamplePage604: () -> Unit,
+    onRefreshV2Count: () -> Unit,
     onCheckUpdates: () -> Unit,
     onRequestPermission: () -> Unit,
     onStartDownload: () -> Unit,
@@ -353,7 +395,21 @@ private fun FullScreenSettingsView(
                 )
             }
 
-            // ==================== SEKSI 2: HAFALAN & STABILO KUAS ====================
+            // ==================== SEKSI 2: PILIHAN TIPE HALAMAN & FONT MUSHAF ====================
+            SettingsSectionHeader("TIPE HALAMAN & FONT MUSHAF (CONTOH HAL. 604)")
+
+            MushafLayoutSelectorSection(
+                selectedLayout = mushafLayout,
+                nightMode = nightMode,
+                hasPermission = hasPermission,
+                v2AvailablePages = v2AvailablePages,
+                onSelectLayout = onSelectMushafLayout,
+                onOpenSamplePage604 = onOpenSamplePage604,
+                onRefreshV2Count = onRefreshV2Count,
+                onRequestPermission = onRequestPermission
+            )
+
+            // ==================== SEKSI 3: HAFALAN & STABILO KUAS ====================
             SettingsSectionHeader("STABILO KUAS & DETEKSI MUTASYABIHAT")
 
             Row(
@@ -758,6 +814,397 @@ private fun LicenseItem(
             color = QuranColors.TextSecondary,
             modifier = Modifier.padding(top = 1.dp)
         )
+    }
+}
+
+private val PreviewInvertMatrix = ColorMatrix(
+    floatArrayOf(
+        -1f, 0f, 0f, 0f, 255f,
+        0f, -1f, 0f, 0f, 255f,
+        0f, 0f, -1f, 0f, 255f,
+        0f, 0f, 0f, 1f, 0f
+    )
+)
+
+/**
+ * Pemilih Tipe Halaman Mushaf dengan Contoh Visual Halaman 604 (Surat Al-Ikhlas, Al-Falaq, An-Nas):
+ * 1. Classic (1405H Madani)
+ * 2. KFGQPC V2 (1421H Madani) — `zonetecde/mushaf-layout#v2` & `qul.tarteel.ai` / `fonts.quran.ws`
+ */
+@Composable
+private fun MushafLayoutSelectorSection(
+    selectedLayout: String,
+    nightMode: Boolean,
+    hasPermission: Boolean,
+    v2AvailablePages: Int,
+    onSelectLayout: (String) -> Unit,
+    onOpenSamplePage604: () -> Unit,
+    onRefreshV2Count: () -> Unit,
+    onRequestPermission: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val classicBitmap by produceState<Bitmap?>(initialValue = null) {
+        value = QpcV2PageRenderer.loadClassicPreview604(context)
+    }
+    val v2Bitmap by produceState<Bitmap?>(initialValue = null) {
+        value = QpcV2PageRenderer.loadV2Preview604(context)
+    }
+
+    var zoomedPreviewEdition by remember { mutableStateOf<String?>(null) }
+    var isBatchRunning by remember { mutableStateOf(QpcV2PageRenderer.isBatchDownloading.get()) }
+    var batchDone by remember { mutableIntStateOf(QpcV2PageRenderer.batchDoneCount) }
+    var batchTotal by remember { mutableIntStateOf(QpcV2PageRenderer.batchTotalCount) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "Pilih gaya khat & tata letak Mushaf Madinah. Contoh di bawah adalah Halaman 604 (Surat Al-Ikhlas, Al-Falaq, dan An-Nas). Ketuk kartu untuk memilih, atau ketuk ikon kaca pembesar untuk melihat detail huruf.",
+            fontSize = 13.sp,
+            color = QuranColors.TextSecondary
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Pilihan 1: Classic
+            LayoutPreviewOptionCard(
+                title = "Classic",
+                subtitle = "Mushaf Madinah Klasik (Default)",
+                isSelected = selectedLayout == Prefs.LAYOUT_CLASSIC,
+                bitmap = classicBitmap,
+                nightMode = nightMode,
+                modifier = Modifier.weight(1f),
+                onSelect = { onSelectLayout(Prefs.LAYOUT_CLASSIC) },
+                onZoom = { zoomedPreviewEdition = Prefs.LAYOUT_CLASSIC }
+            )
+
+            // Pilihan 2: V2 1421H Madani
+            LayoutPreviewOptionCard(
+                title = "V2 1421H Madani",
+                subtitle = "KFGQPC V2 Font (Cetakan 1421H)",
+                isSelected = selectedLayout == Prefs.LAYOUT_V2_1421H,
+                bitmap = v2Bitmap,
+                nightMode = nightMode,
+                modifier = Modifier.weight(1f),
+                onSelect = { onSelectLayout(Prefs.LAYOUT_V2_1421H) },
+                onZoom = { zoomedPreviewEdition = Prefs.LAYOUT_V2_1421H }
+            )
+        }
+
+        // Tombol aksi cepat: Buka Halaman 604 dengan tipe yang dipilih
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                onClick = onOpenSamplePage604,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.MenuBook,
+                    contentDescription = null,
+                    tint = QuranColors.PrimaryAccent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Coba Buka Hal. 604 (${if (selectedLayout == Prefs.LAYOUT_V2_1421H) "V2 1421H" else "Classic"})",
+                    fontSize = 13.sp,
+                    color = QuranColors.PrimaryAccent
+                )
+            }
+        }
+
+        // Info & unduh offline penuh khusus jika V2 1421H Madani dipilih
+        if (selectedLayout == Prefs.LAYOUT_V2_1421H) {
+            Surface(
+                color = QuranColors.CardSubtle,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Status KFGQPC V2 (1421H Madani): $v2AvailablePages / ${QuranData.TOTAL_PAGES} halaman tersimpan offline",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = QuranColors.TextPrimary
+                    )
+                    Text(
+                        text = "Setiap halaman yang Anda buka akan otomatis diunduh & dirender dari font QPC V2 ke /sdcard/FihaQuran/v2_1421h. Anda juga bisa mengunduh seluruh 604 halaman sekaligus untuk penggunaan 100% offline:",
+                        fontSize = 12.sp,
+                        color = QuranColors.TextSecondary
+                    )
+
+                    if (!hasPermission) {
+                        Button(
+                            onClick = onRequestPermission,
+                            colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Izinkan Penyimpanan untuk Cache V2 Offline")
+                        }
+                    } else if (isBatchRunning) {
+                        Text(
+                            text = "Merender halaman V2 (1421H): $batchDone / $batchTotal",
+                            fontSize = 12.5.sp,
+                            color = QuranColors.PrimaryAccent
+                        )
+                        LinearProgressIndicator(
+                            progress = {
+                                if (batchTotal > 0) (batchDone.toFloat() / batchTotal).coerceIn(0f, 1f) else 0f
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = QuranColors.PrimaryAccent
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                QpcV2PageRenderer.cancelBatchDownload()
+                                isBatchRunning = false
+                                onRefreshV2Count()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Hentikan", color = QuranColors.TextPrimary)
+                        }
+                    } else if (v2AvailablePages < QuranData.TOTAL_PAGES) {
+                        Button(
+                            onClick = {
+                                isBatchRunning = true
+                                scope.launch {
+                                    QpcV2PageRenderer.downloadAllV2Pages(context) { d, t ->
+                                        batchDone = d
+                                        batchTotal = t
+                                    }
+                                    isBatchRunning = false
+                                    onRefreshV2Count()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Unduh Semua 604 Halaman V2 (1421H Madani)", fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Dialog Perbesar (Zoom) Contoh Halaman 604 (Al-Ikhlas, Al-Falaq, An-Nas)
+    val zoomed = zoomedPreviewEdition
+    if (zoomed != null) {
+        val isV2 = zoomed == Prefs.LAYOUT_V2_1421H
+        val bmp = if (isV2) v2Bitmap else classicBitmap
+        AlertDialog(
+            onDismissRequest = { zoomedPreviewEdition = null },
+            containerColor = QuranColors.SurfacePrimary,
+            title = {
+                Text(
+                    text = if (isV2) "Contoh V2 1421H Madani (Hal. 604)" else "Contoh Classic (Hal. 604)",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = QuranColors.TextPrimary
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Surat Al-Ikhlas, Al-Falaq, dan An-Nas",
+                        fontSize = 12.5.sp,
+                        color = QuranColors.TextSecondary
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1024f / 1656f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (nightMode) Color(0xFF0E0E0E) else Color(0xFFFBF8EF))
+                            .border(1.dp, QuranColors.DividerColor, RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Contoh Halaman 604",
+                                contentScale = ContentScale.Fit,
+                                colorFilter = if (nightMode) ColorFilter.colorMatrix(PreviewInvertMatrix) else null,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(6.dp)
+                            )
+                        } else {
+                            CircularProgressIndicator(color = QuranColors.PrimaryAccent)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSelectLayout(zoomed)
+                        zoomedPreviewEdition = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = QuranColors.PrimaryAccent),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(if (isV2) "Gunakan V2 1421H" else "Gunakan Classic")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { zoomedPreviewEdition = null }) {
+                    Text("TUTUP", color = QuranColors.TextSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun LayoutPreviewOptionCard(
+    title: String,
+    subtitle: String,
+    isSelected: Boolean,
+    bitmap: Bitmap?,
+    nightMode: Boolean,
+    modifier: Modifier = Modifier,
+    onSelect: () -> Unit,
+    onZoom: () -> Unit
+) {
+    val borderColor = if (isSelected) QuranColors.PrimaryAccent else QuranColors.DividerColor
+    val borderWidth = if (isSelected) 2.2.dp else 1.dp
+
+    Surface(
+        color = if (isSelected) QuranColors.BannerBackground else QuranColors.CardSubtle,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .border(borderWidth, borderColor, RoundedCornerShape(12.dp))
+            .clickable(onClick = onSelect)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Header Radio + Judul
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RadioButton(
+                    selected = isSelected,
+                    onClick = onSelect,
+                    colors = RadioButtonDefaults.colors(
+                        selectedColor = QuranColors.PrimaryAccent,
+                        unselectedColor = QuranColors.TextSecondary
+                    ),
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = QuranColors.TextPrimary
+                    )
+                    Text(
+                        text = subtitle,
+                        fontSize = 11.sp,
+                        color = QuranColors.TextSecondary
+                    )
+                }
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = "Aktif",
+                        tint = QuranColors.PrimaryAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // Thumbnail Preview Halaman 604 (Surat Al-Ikhlas, Al-Falaq, An-Nas)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1024f / 1656f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (nightMode) Color(0xFF0E0E0E) else Color(0xFFFBF8EF))
+                    .border(0.8.dp, QuranColors.DividerColor, RoundedCornerShape(8.dp))
+                    .clickable(onClick = onZoom),
+                contentAlignment = Alignment.Center
+            ) {
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = "Preview $title (Hal. 604)",
+                        contentScale = ContentScale.Fit,
+                        colorFilter = if (nightMode) ColorFilter.colorMatrix(PreviewInvertMatrix) else null,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(4.dp)
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.dp,
+                        color = QuranColors.PrimaryAccent
+                    )
+                }
+
+                // Lencana Zoom di sudut kanan bawah gambar contoh
+                Surface(
+                    color = Color(0xB3000000),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .clickable(onClick = onZoom)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ZoomIn,
+                            contentDescription = "Perbesar Contoh",
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Hal. 604",
+                            fontSize = 10.sp,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
