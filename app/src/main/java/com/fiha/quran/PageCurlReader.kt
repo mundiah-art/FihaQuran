@@ -35,9 +35,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.core.content.res.ResourcesCompat
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -95,12 +93,7 @@ fun InteractivePageCurlReader(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val density = LocalDensity.current.density
-    val mushafTypeface = remember(context) {
-        runCatching { ResourcesCompat.getFont(context, R.font.mushaf_arabic) }.getOrNull()
-            ?: Typeface.create(Typeface.SERIF, Typeface.BOLD)
-    }
 
     var cacheVersion by remember { mutableIntStateOf(0) }
 
@@ -171,11 +164,10 @@ fun InteractivePageCurlReader(
                 strokeWidth = 1f * density
             }
         }
-        val footerMainTextPaint = remember(mushafTypeface) {
+        val footerMainTextPaint = remember {
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 textAlign = Paint.Align.CENTER
-                typeface = mushafTypeface
-                isFakeBoldText = true
+                typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
             }
         }
         val dstRect = remember { Rect() }

@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -116,6 +117,7 @@ fun StrokeInfoSheet(
     onOpenPage: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf<InfoState>(InfoState.Checking) }
     var retry by remember { mutableIntStateOf(0) }
@@ -129,7 +131,7 @@ fun StrokeInfoSheet(
         state = InfoState.Analyzing
         var err: String? = null
         val result = try {
-            withContext(Dispatchers.Default) { MutashabihatEngine.analyze(page, stroke) }
+            withContext(Dispatchers.Default) { MutashabihatEngine.analyze(page, stroke, context) }
         } catch (e: Throwable) {
             err = e.message ?: e.javaClass.simpleName
             null
@@ -370,7 +372,8 @@ private fun ReadyContent(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = verseLabel(match.verse.key),
@@ -379,9 +382,14 @@ private fun ReadyContent(
                         color = QuranColors.PrimaryAccent
                     )
                     Text(
-                        text = "Hal. ${match.verse.page}  •  Kemiripan ${(match.score * 100).toInt()}%",
-                        fontSize = 12.sp,
-                        color = QuranColors.TextSecondary
+                        text = if (match.isCuratedHuffaz) {
+                            "📚 Rujukan Huffaz  •  Hal. ${match.verse.page}"
+                        } else {
+                            "Hal. ${match.verse.page}  •  Kemiripan ${(match.score * 100).toInt()}%"
+                        },
+                        fontSize = 11.5.sp,
+                        fontWeight = if (match.isCuratedHuffaz) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (match.isCuratedHuffaz) Color(0xFF2E7D32) else QuranColors.TextSecondary
                     )
                 }
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {

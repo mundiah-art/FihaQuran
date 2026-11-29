@@ -885,8 +885,8 @@ private fun MushafPageView(
         ) {
             Text(
                 text = arabicFooter,
-                fontSize = 14.sp,
-                fontFamily = MushafArabicFontFamily,
+                fontSize = 13.5.sp,
+                fontFamily = FontFamily.Serif,
                 fontWeight = FontWeight.Bold,
                 color = if (nightMode) Color(0xFFE6E1D2) else Color(0xFF2D261C)
             )

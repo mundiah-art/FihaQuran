@@ -1,5 +1,8 @@
 package com.fiha.quran
 
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.max
 import kotlin.math.min
 
@@ -26,10 +29,11 @@ object ArabicText {
 }
 
 /**
- * [PERCOBAAN] Mencari ayat yang mirip secara lokal (tanpa AI, tanpa internet) dengan
- * pencocokan frasa 3-kata dan Longest Common Subsequence atas seluruh 6.236 ayat.
- *
- * Hasilnya deterministik dan bisa diperiksa; bukan tebakan model bahasa.
+ * Mesin Hybrid Pencari Ayat Mirip (Mutasyabihat):
+ * 1. Rujukan Kitab Huffaz (`assets/mutashabiha_data.json` dari Waqar144 / Qari Idrees Al-Asim, CC0 1.0):
+ *    Menampilkan pasangan ayat yang paling sering mengecoh para penghafal Al-Qur'an.
+ * 2. Pencocokan Frasa 3-Kata & Longest Common Subsequence (LCS) atas seluruh 6.236 ayat Al-Qur'an:
+ *    Menemukan kemiripan spesifik pada potongan kalimat yang digaris stabilo dan menyorot kata-kata yang SAMA.
  */
 object MutashabihatEngine {
 
@@ -47,6 +51,7 @@ object MutashabihatEngine {
     class Match(
         val verse: VerseEntry,
         val score: Float,
+        val isCuratedHuffaz: Boolean,
         val words: List<CandidateWord>
     )
 
@@ -66,6 +71,87 @@ object MutashabihatEngine {
 
     @Volatile
     private var index: Index? = null
+
+    /** Peta dari verseKey ("2:2") -> daftar verseKey pasangannya menurut dataset Waqar144/Qari Idrees Al-Asim. */
+    @Volatile
+    private var curatedMap: Map<String, Set<String>>? = null
+
+    private val surahAyahOffsets: IntArray by lazy {
+        val offsets = IntArray(QuranData.SURAHS.size)
+        var acc = 0
+        for (i in QuranData.SURAHS.indices) {
+            offsets[i] = acc
+            acc += QuranData.SURAHS[i].ayahCount
+        }
+        offsets
+    }
+
+    /** Mengubah nomor ayat absolut (1..6236) dari mutashabiha_data.json menjadi format "surah:ayah". */
+    private fun absoluteAyahToKey(absAyah: Int): String? {
+        if (absAyah < 1 || absAyah > 6236) return null
+        var sIdx = 0
+        for (i in surahAyahOffsets.indices) {
+            if (surahAyahOffsets[i] < absAyah) {
+                sIdx = i
+            } else {
+                break
+            }
+        }
+        val surahNum = sIdx + 1
+        val ayahNum = absAyah - surahAyahOffsets[sIdx]
+        return "$surahNum:$ayahNum"
+    }
+
+    @Synchronized
+    private fun ensureCuratedMap(context: Context?): Map<String, Set<String>> {
+        curatedMap?.let { return it }
+        if (context == null) return emptyMap()
+        val map = HashMap<String, MutableSet<String>>()
+        try {
+            val jsonText = context.assets.open("mutashabiha_data.json").bufferedReader().use { it.readText() }
+            val root = JSONObject(jsonText)
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val paraKey = keys.next()
+                val arr = root.optJSONArray(paraKey) ?: continue
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val srcObj = item.optJSONObject("src") ?: continue
+                    val srcKeys = extractAyahKeys(srcObj.opt("ayah"))
+                    val mutsArr = item.optJSONArray("muts") ?: continue
+                    val targetKeys = mutableListOf<String>()
+                    for (j in 0 until mutsArr.length()) {
+                        val mutObj = mutsArr.optJSONObject(j) ?: continue
+                        targetKeys.addAll(extractAyahKeys(mutObj.opt("ayah")))
+                    }
+                    for (sk in srcKeys) {
+                        val set = map.getOrPut(sk) { LinkedHashSet() }
+                        for (tk in targetKeys) {
+                            if (tk != sk) set.add(tk)
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        curatedMap = map
+        return map
+    }
+
+    private fun extractAyahKeys(raw: Any?): List<String> {
+        return when (raw) {
+            is Number -> listOfNotNull(absoluteAyahToKey(raw.toInt()))
+            is JSONArray -> {
+                val list = ArrayList<String>(raw.length())
+                for (i in 0 until raw.length()) {
+                    val n = raw.optInt(i, -1)
+                    if (n > 0) absoluteAyahToKey(n)?.let { list.add(it) }
+                }
+                list
+            }
+            else -> emptyList()
+        }
+    }
 
     @Synchronized
     fun invalidate() {
@@ -131,7 +217,11 @@ object MutashabihatEngine {
     }
 
     /** @return null jika data teks belum lengkap atau coretan tidak bisa dipetakan ke kata. */
-    fun analyze(page: Int, stroke: HighlightManager.BrushStroke): Result? {
+    fun analyze(
+        page: Int,
+        stroke: HighlightManager.BrushStroke,
+        context: Context? = null
+    ): Result? {
         val idx = ensureIndex() ?: return null
         val mapped = StrokeVerseMapper.map(page, stroke) ?: return null
         if (mapped.words.isEmpty()) return null
@@ -152,6 +242,46 @@ object MutashabihatEngine {
             }
         }
 
+        // Token dari seluruh ayat yang tersentuh (dipakai saat menyorot kata yang sama pada pasangan kitab Huffaz)
+        val fullSelectedTokens = buildList {
+            for (k in selectedKeys) {
+                idx.byKey[k]?.let { addAll(idx.verses[it].tokens) }
+            }
+        }.ifEmpty { qTokens }
+
+        // 1. Ambil daftar pasangan ayat dari dataset Waqar144 / Qari Idrees Al-Asim
+        val curated = ensureCuratedMap(context)
+        val curatedTargetKeys = LinkedHashSet<String>()
+        for (sk in selectedKeys) {
+            curated[sk]?.let { curatedTargetKeys.addAll(it) }
+        }
+        curatedTargetKeys.removeAll(selectedKeys.toSet())
+
+        val matches = ArrayList<Match>()
+        val addedKeys = HashSet<String>()
+
+        for (targetKey in curatedTargetKeys) {
+            val vi = idx.byKey[targetKey] ?: continue
+            val v = idx.verses[vi]
+            // Sorot kata yang sama dengan coretan, atau jika tidak ada, dengan seluruh ayat yang tersentuh
+            var matchedIdx = lcsMatchedIndices(qTokens, v.tokens)
+            if (matchedIdx.size < 2) {
+                matchedIdx = lcsMatchedIndices(fullSelectedTokens, v.tokens)
+            }
+            val denom = min(fullSelectedTokens.size, v.tokens.size).coerceAtLeast(1)
+            val lcsScore = (matchedIdx.size.toFloat() / denom).coerceIn(0.35f, 0.99f)
+            matches.add(
+                Match(
+                    verse = v,
+                    score = lcsScore,
+                    isCuratedHuffaz = true,
+                    words = v.words.mapIndexed { i, w -> CandidateWord(w, i in matchedIdx) }
+                )
+            )
+            addedKeys.add(v.key)
+        }
+
+        // 2. Pencocokan frasa 3-kata & LCS lokal untuk frasa yang digaris stabilo
         val m = qTokens.size
         val candidates = HashMap<Int, Int>()
         val qGramCount = max(0, m - 2)
@@ -171,11 +301,11 @@ object MutashabihatEngine {
 
         val selfSet = selectedKeys.toSet()
         val ranked = candidates.entries
-            .filter { idx.verses[it.key].key !in selfSet }
+            .filter { idx.verses[it.key].key !in selfSet && idx.verses[it.key].key !in addedKeys }
             .sortedByDescending { it.value }
             .take(60)
 
-        val matches = ArrayList<Match>()
+        val algorithmicMatches = ArrayList<Match>()
         for ((vi, cnt) in ranked) {
             val v = idx.verses[vi]
             val matchedIdx = lcsMatchedIndices(qTokens, v.tokens)
@@ -184,22 +314,24 @@ object MutashabihatEngine {
             val coverage = if (qGramCount > 0) min(1f, cnt.toFloat() / qGramCount) else 1f
             val score = 0.7f * (lcs.toFloat() / m) + 0.3f * coverage
             if (score < 0.3f) continue
-            matches.add(
+            algorithmicMatches.add(
                 Match(
                     verse = v,
                     score = score,
+                    isCuratedHuffaz = false,
                     words = v.words.mapIndexed { i, w -> CandidateWord(w, i in matchedIdx) }
                 )
             )
         }
-        matches.sortByDescending { it.score }
+        algorithmicMatches.sortByDescending { it.score }
+        matches.addAll(algorithmicMatches)
 
         return Result(
             queryKeys = selectedKeys,
             queryWords = qWords,
             lines = mapped.lines,
             usedWholeVerse = wholeVerse,
-            matches = matches.take(10)
+            matches = matches.take(12)
         )
     }
 
