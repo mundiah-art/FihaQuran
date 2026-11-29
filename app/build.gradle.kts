@@ -62,7 +62,7 @@ android {
         minSdk = 24
         targetSdk = 34
         versionCode = ciVersionCode
-        versionName = "1.5.2"
+        versionName = "1.5.3"
         buildConfigField("String", "ASSETS_URL", "\"$assetsUrl\"")
     }
 
@@ -73,6 +73,10 @@ android {
 
     signingConfigs {
         create("release") {
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+            enableV4Signing = false
             when {
                 keystoreFile != null -> {
                     storeFile = file(keystoreFile)
@@ -115,6 +119,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += listOf(
                 "/META-INF/{AL2.0,LGPL2.1}",

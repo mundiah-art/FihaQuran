@@ -35,22 +35,7 @@ jobs:
             echo "Pakai keystore release dari Secrets"
           else
             mkdir -p app/signing
-            if [ ! -f "app/signing/fiha-release.p12" ]; then
-              rm -f app/signing/fiha-release.jks
-              keytool -genkeypair -v -storetype PKCS12 \
-                -keystore app/signing/fiha-release.p12 \
-                -alias fihaquran \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -storepass fihaquran_pass_123 \
-                -keypass fihaquran_pass_123 \
-                -dname "CN=FihaQuran, OU=Mobile, O=Fiha, L=ID, S=ID, C=ID"
-              cp app/signing/fiha-release.p12 app/signing/fiha-release.jks
-              git config user.name "github-actions[bot]"
-              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-              git add -f app/signing/fiha-release.p12 app/signing/fiha-release.jks
-              git commit -m "Add persistent PKCS12 signing keystore for seamless in-app updates [skip ci]" || true
-              git push origin HEAD:main || true
-            fi
+            echo "Pakai persistent keystore app/signing/fiha-release.jks"
           fi
 
       - name: Build release APK
