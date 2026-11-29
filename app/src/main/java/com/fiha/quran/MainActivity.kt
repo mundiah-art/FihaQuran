@@ -238,20 +238,33 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
 
     private fun refreshState() {
         hasPermission = Storage.hasPermission(this)
-        if (hasPermission) {
-            availablePages = Storage.availableCount()
-            assetsComplete = availablePages == QuranData.TOTAL_PAGES
-            highlightedPages = HighlightManager.listHighlightedPages()
-        } else {
-            availablePages = 0
-            assetsComplete = false
-            highlightedPages = emptyList()
-        }
         downloadState = AssetDownloader.state
         lastReadPage = prefs.lastPage
         nightMode = prefs.nightMode
         QuranColors.isDark = nightMode
         bookmarks = prefs.bookmarks()
+
+        if (hasPermission) {
+            // Fast path instan di MainThread agar aplikasi langsung terbuka 0ms tanpa lag:
+            if (Storage.quickIsClassicComplete()) {
+                availablePages = QuranData.TOTAL_PAGES
+                assetsComplete = true
+            }
+            // Hitung detail file di background thread (IO) agar UI tidak pernah tertahan
+            kotlin.concurrent.thread(name = "FihaQuran-RefreshIO") {
+                val count = Storage.availableCount()
+                val hl = HighlightManager.listHighlightedPages()
+                runOnUiThread {
+                    availablePages = count
+                    assetsComplete = count == QuranData.TOTAL_PAGES
+                    highlightedPages = hl
+                }
+            }
+        } else {
+            availablePages = 0
+            assetsComplete = false
+            highlightedPages = emptyList()
+        }
     }
 
     private fun startAssetDownload() {

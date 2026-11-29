@@ -222,10 +222,26 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
         mushafLayout = prefs.mushafLayout
         QuranColors.isDark = nightMode
         hasPermission = Storage.hasPermission(this)
-        availablePages = if (hasPermission) Storage.availableCount() else 0
-        v2AvailablePages = if (hasPermission) Storage.v2AvailableCount().coerceAtLeast(1) else 1
-        highlightedPagesCount = if (hasPermission) HighlightManager.listHighlightedPages().size else 0
         downloadState = AssetDownloader.state
+        if (hasPermission) {
+            if (Storage.quickIsClassicComplete()) {
+                availablePages = QuranData.TOTAL_PAGES
+            }
+            kotlin.concurrent.thread(name = "FihaQuran-SettingsIO") {
+                val classicCnt = Storage.availableCount()
+                val v2Cnt = Storage.v2AvailableCount().coerceAtLeast(1)
+                val hlCnt = HighlightManager.listHighlightedPages().size
+                runOnUiThread {
+                    availablePages = classicCnt
+                    v2AvailablePages = v2Cnt
+                    highlightedPagesCount = hlCnt
+                }
+            }
+        } else {
+            availablePages = 0
+            v2AvailablePages = 1
+            highlightedPagesCount = 0
+        }
     }
 
     private fun openExternalLink(url: String) {

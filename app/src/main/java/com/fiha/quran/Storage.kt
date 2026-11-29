@@ -37,20 +37,25 @@ object Storage {
     fun v2PageFile(page: Int): File =
         File(v2PagesDir, String.format(Locale.ROOT, "page%03d.png", page))
 
-    fun v2AvailableCount(): Int =
-        (1..QuranData.TOTAL_PAGES).count { page ->
-            v2PageFile(page).exists() ||
-                (File(v2FontsDir, String.format(Locale.ROOT, "p%03d.ttf", page)).exists() &&
-                    File(v2JsonDir, String.format(Locale.ROOT, "page-%03d.json", page)).exists())
-        }
+    /** Pengecekan instan (< 1 ms) tanpa meloop 604 syscall stat() di MainThread. */
+    fun quickIsClassicComplete(): Boolean =
+        pageFile(1).exists() && pageFile(300).exists() && pageFile(604).exists()
+
+    fun v2AvailableCount(): Int {
+        val list = v2PagesDir.list() ?: return 0
+        return list.count { it.startsWith("page") && it.endsWith(".png") }
+    }
+
+    fun availableCount(): Int {
+        val list = pagesDir.list() ?: return 0
+        return list.count { it.startsWith("page") && it.endsWith(".png") }.coerceAtMost(QuranData.TOTAL_PAGES)
+    }
 
     fun missingPages(): List<Int> =
         (1..QuranData.TOTAL_PAGES).filter { !pageFile(it).exists() }
 
     fun isComplete(): Boolean =
-        (1..QuranData.TOTAL_PAGES).all { pageFile(it).exists() }
-
-    fun availableCount(): Int = QuranData.TOTAL_PAGES - missingPages().size
+        availableCount() >= QuranData.TOTAL_PAGES
 
     fun hasPermission(ctx: Context): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

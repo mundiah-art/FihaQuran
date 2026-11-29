@@ -917,6 +917,16 @@ internal fun drawPageWithArabicFooter(
                 nightMode = nightMode
             )
         }
+    } else if (drawFooter) {
+        // Jika halaman sedang dirender/diunduh (misal pertama kali membuka halaman V2 1421H),
+        // tampilkan keterangan halus di tengah layar agar tidak terlihat kosong
+        mainTextPaint.textSize = 14f * density
+        mainTextPaint.color = if (nightMode) {
+            android.graphics.Color.rgb(190, 195, 200)
+        } else {
+            android.graphics.Color.rgb(90, 85, 75)
+        }
+        canvas.drawText("Menyiapkan halaman $pageNumber…", w * 0.5f, h * 0.48f, mainTextPaint)
     }
 
     if (drawFooter) {
