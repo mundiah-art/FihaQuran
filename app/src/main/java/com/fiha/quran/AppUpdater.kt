@@ -270,12 +270,6 @@ object AppUpdater {
         }
 
         return when (tagName.removePrefix("v").removePrefix("V")) {
-            "1.7.0" ->
-                "• ✨ Sensasi Menyibak Lembaran Mushaf Cepat (Slider 1–20 Halaman per Juz): Geser slider halaman di bagian bawah untuk merasakan efek lembaran kertas yang tersibak halus mengikuti jari Anda, lengkap dengan indikator progres halaman per Juz.\n" +
-                    "• 📖 Ayunan Kertas 3D Lebih Hidup & Mendarat Halus: Lipatan kertas terasa lentur saat ditarik dari tengah maupun sudut halaman dan menutup lembut tanpa hentakan.\n" +
-                    "• 📚 Visual Tumpukan Lembaran & Lipatan Tengah Buku: Mudah membedakan halaman kanan (ganjil) dan kiri (genap) dengan tumpukan 3 lembar kertas di tepi luar serta bayangan jilidan tengah.\n" +
-                    "• 🎯 Deteksi Ayat Mirip (Mutasyabihat) Lebih Fokus & 6.236 Ayat Lengkap: Hasil pencocokan disaring minimal kemiripan 50% dengan database 100% utuh 6.236 ayat.\n" +
-                    "• 🕌 Penyempurnaan Mushaf V2 1421H & Tata Letak: Kaligrafi angka nomor ayat V2 Madani, mushaf presisi di tengah layar, dan kartu pilihan tipe halaman yang rapi."
             "1.6.1", "1.6.0" ->
                 "• Pilihan Tipe Halaman Mushaf: Classic (1405H) & V2 1421H Madani (KFGQPC) dengan pratinjau Hal. 604.\n" +
                     "• Ornamen kepala surah hijau zamrud & penanda nomor ayat hijau sage resmi 1421H.\n" +
