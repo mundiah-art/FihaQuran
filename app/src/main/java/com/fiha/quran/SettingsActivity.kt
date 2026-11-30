@@ -19,9 +19,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -89,6 +91,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -962,17 +965,21 @@ private fun MushafLayoutSelectorSection(
         )
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Pilihan 1: Classic (1405H)
             LayoutPreviewOptionCard(
                 title = "Classic",
-                subtitle = "Madani Mushaf Klasik (1405H)",
+                subtitle = "Mushaf Klasik (1405H)",
                 isSelected = selectedLayout == Prefs.LAYOUT_CLASSIC,
                 bitmap = classicBitmap,
                 nightMode = nightMode,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
                 onSelect = {
                     pendingAutoSelectV2 = false
                     onSelectLayout(Prefs.LAYOUT_CLASSIC)
@@ -982,16 +989,14 @@ private fun MushafLayoutSelectorSection(
 
             // Pilihan 2: Madani Mushaf (1421H) — wajib unduh paket V2 full 604 halaman terlebih dahulu
             LayoutPreviewOptionCard(
-                title = "V2 1421H Madani",
-                subtitle = if (isV2PackageComplete) {
-                    "The 1421 new Madani script (Siap)"
-                } else {
-                    "Wajib unduh paket V2 full ($v2AvailablePages/${QuranData.TOTAL_PAGES})"
-                },
+                title = "V2 1421H",
+                subtitle = "Mushaf Madani (1421H)",
                 isSelected = selectedLayout == Prefs.LAYOUT_V2_1421H,
                 bitmap = v2Bitmap,
                 nightMode = nightMode,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
                 onSelect = { trySelectV2OrPromptDownload() },
                 onZoom = { zoomedPreviewEdition = Prefs.LAYOUT_V2_1421H }
             )
@@ -1301,7 +1306,8 @@ private fun LayoutPreviewOptionCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Header Radio + Judul
+            // Header Radio + Judul (tanpa ikon tambahan yang menggeser lebar teks saat dipilih,
+            // sehingga tinggi kartu V1 dan V2 selalu 100% sejajar baik ketika V1 maupun V2 dipilih)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -1313,7 +1319,7 @@ private fun LayoutPreviewOptionCard(
                         selectedColor = QuranColors.PrimaryAccent,
                         unselectedColor = QuranColors.TextSecondary
                     ),
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -1321,20 +1327,16 @@ private fun LayoutPreviewOptionCard(
                         text = title,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = QuranColors.TextPrimary
+                        color = QuranColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = subtitle,
                         fontSize = 11.sp,
-                        color = QuranColors.TextSecondary
-                    )
-                }
-                if (isSelected) {
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = "Aktif",
-                        tint = QuranColors.PrimaryAccent,
-                        modifier = Modifier.size(18.dp)
+                        color = QuranColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

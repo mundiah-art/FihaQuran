@@ -8,10 +8,13 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
+import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.core.content.res.ResourcesCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -68,6 +71,9 @@ object QpcV2PageRenderer {
 
     @Volatile
     private var chapterHeaderAlphaBitmap: Bitmap? = null
+
+    @Volatile
+    private var mushafArabicTypeface: Typeface? = null
 
     @Volatile
     private var cachedClassicPreview: Bitmap? = null
@@ -152,6 +158,16 @@ object QpcV2PageRenderer {
         }
         overlaysByPage = map
         return map
+    }
+
+    @Synchronized
+    fun ensureMushafTypeface(context: Context): Typeface {
+        mushafArabicTypeface?.let { return it }
+        val tf = runCatching {
+            ResourcesCompat.getFont(context, R.font.mushaf_arabic)
+        }.getOrNull() ?: Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+        mushafArabicTypeface = tf
+        return tf
     }
 
     @Synchronized
@@ -350,14 +366,16 @@ object QpcV2PageRenderer {
                 style = Paint.Style.STROKE
                 strokeWidth = 0.003f * w
             }
+            val arabicTypeface = ensureMushafTypeface(context)
             val numberPaint = Paint(
                 Paint.ANTI_ALIAS_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.SUBPIXEL_TEXT_FLAG
             ).apply {
                 color = Color.BLACK
                 textAlign = Paint.Align.CENTER
+                typeface = arabicTypeface
             }
             val radius = 0.025f * w
-            val arFormatter = NumberFormat.getIntegerInstance(Locale("ar", "EG"))
+            val textBounds = Rect()
 
             for (mk in overlay.markers) {
                 val cx = mk.x * scale
@@ -365,12 +383,18 @@ object QpcV2PageRenderer {
                 canvas.drawCircle(cx, cy, radius, innerPaint)
                 canvas.drawCircle(cx, cy, radius, ringPaint)
 
-                numberPaint.textSize = w * if (mk.ayah > 100) 0.03f else 0.0375f
-                val yOffset = (numberPaint.descent() - numberPaint.ascent()) * 0.5f - numberPaint.descent()
+                val numStr = mk.ayah.toArabicDigits()
+                numberPaint.textSize = w * when {
+                    mk.ayah >= 100 -> 0.032f
+                    mk.ayah >= 10 -> 0.036f
+                    else -> 0.039f
+                }
+                numberPaint.getTextBounds(numStr, 0, numStr.length, textBounds)
+                val exactCenterY = cy - textBounds.exactCenterY()
                 canvas.drawText(
-                    arFormatter.format(mk.ayah),
+                    numStr,
                     cx,
-                    cy + yOffset + 4f * scale,
+                    exactCenterY,
                     numberPaint
                 )
             }
