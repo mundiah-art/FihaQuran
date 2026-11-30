@@ -1,12 +1,12 @@
-### Apa yang Baru di FihaQuran v1.6.1
+### Apa yang Baru di FihaQuran v1.7.0
 
-• **Pilihan Tipe Halaman Mushaf Madinah (Classic 1405H & V2 1421H Madani)**:
-  Sekarang tersedia pilihan gaya khat & tata letak Mushaf Madinah cetakan baru **V2 1421H Madani (KFGQPC)** lengkap dengan pratinjau berdampingan (Surat Al-Ikhlas & Al-Falaq, Hal. 604) di menu Pengaturan.
-• **Ornamen & Penanda Ayat Resmi 1421H**:
-  Bingkai kepala surah hijau zamrud (`#004D40`) dan lingkaran nomor ayat hijau sage (`#E0F2F1`) yang presisi sesuai standar Mushaf Madinah 1421H.
-• **Konfirmasi Unduh Paket Penuh V2 Madani (604 Halaman)**:
-  Saat memilih tipe halaman **V2 1421H Madani**, aplikasi akan menampilkan dialog konfirmasi *"Mau unduh paket V2 Madani?"* untuk mengunduh paket lengkap 604 halaman (~50 MB, mendukung *resume* bila terputus) dan otomatis mengaktifkannya setelah selesai.
-• **Perbaikan Deteksi Stabilo & Ayat Mirip (Mutasyabihat)**:
-  Perbaikan urutan kata pada baris yang memuat lebih dari satu ayat, serta sinkronisasi pencocokan Mutasyabihat agar akurat sesuai frasa yang distabilo.
-• **Peningkatan Performa & Penomoran Juz 1**:
-  Pembukaan aplikasi jauh lebih cepat tanpa jeda baca penyimpanan di thread utama, serta penyesuaian Al-Fatihah (Hal. 1) sebagai halaman `٠ / ٢٠` pada Juz 1.
+• **✨ Sensasi Menyibak Lembaran Mushaf Cepat (Slider 1–20 Halaman per Juz)**:
+  Mencari halaman di dalam Juz kini terasa seperti membuka mushaf cetak sungguhan! Geser *slider* halaman **1 sampai 20 per Juz** di bagian bawah layar untuk merasakan efek lembaran kertas yang tersibak berurutan mengikuti gerakan jari Anda, atau meluncur mulus pada mode geser klasik—lengkap dengan penanda halaman & persentase progres Juz untuk membantu target *muraja'ah* para penghafal Al-Qur'an.
+• **📖 Ayunan Kertas 3D Lebih Hidup & Mendarat Halus**:
+  Gerakan membalik halaman kini dirancang mengikuti kelenturan kertas asli—nyaman ditarik lurus dari bagian tengah halaman maupun dilipat dari sudut, serta menutup dengan sangat lembut tanpa kesan patah di ujung halaman.
+• **📚 Visual Tumpukan Lembaran & Lipatan Tengah Buku (Halaman Kanan & Kiri)**:
+  Mudah mengenali posisi halaman kanan (ganjil / `يمين`) dan halaman kiri (genap / `يسار`) seperti memegang buku mushaf terbuka, lengkap dengan detail tumpukan 3 lembar halaman di tepi luar dan bayangan lipatan jilidan di sisi tengah.
+• **🎯 Deteksi Ayat Mirip (Mutasyabihat) Lebih Fokus & Database 6.236 Ayat Lengkap**:
+  Pencocokan ayat yang mirip dari kata yang Anda stabilo kini otomatis disaring hanya untuk kemiripan tinggi (**minimal 50%**) agar hasilnya tepat sasaran, ditambah pembaruan database teks lokal menjadi **100% utuh (6.236 ayat)** termasuk ayat-ayat di penghujung halaman.
+• **🕌 Penyempurnaan Tampilan & Kaligrafi Nomor Ayat V2 1421H Madani**:
+  Posisi halaman mushaf kini presisi di tengah layar, angka di dalam penanda ayat Mushaf V2 1421H tampil anggun dengan font kaligrafi Arab mushaf, serta kartu pilihan tipe mushaf di menu Pengaturan tampil sejajar dan rapi.
