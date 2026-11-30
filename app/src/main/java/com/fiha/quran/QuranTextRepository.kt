@@ -144,8 +144,6 @@ object QuranTextRepository {
                         val words = v.getJSONArray("words")
                         for (j in 0 until words.length()) {
                             val w = words.getJSONObject(j)
-                            // Ayat yang menyambung ke halaman lain: ambil hanya kata di halaman ini
-                            if (w.optInt("page_number", page) != page) continue
                             val o = JSONObject()
                             o.put("v", key)
                             o.put("p", w.optInt("position"))

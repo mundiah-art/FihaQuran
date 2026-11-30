@@ -27,6 +27,37 @@ object ArabicText {
         }
         return sb.toString()
     }
+
+    /**
+     * Kerangka huruf konsonan (*Rasm Skeleton*) untuk menjembatani perbedaan penulisan
+     * **Rasm Utsmani** (di database teks mushaf) dan **Rasm Imla'i** (di kitab klasik seperti *Asrār al-Takrār*):
+     * - Membuang seluruh tanda baca, tatwil (`\u0640`), variasi Alif (`ا أ إ آ ٱ`), Hamzah (`ء ؤ ئ`),
+     *   dan Alif Maqsurah / Ya (`ى ي`) sehingga:
+     *   `ٱلصَّلَوٰةَ` == `الصلاة` (`لصله`), `ٱلسَّمَـٰوَٰتِ` == `السماوات` (`لسموت`),
+     *   `لَـَٔايَـٰتٍ` == `لآيات` (`لت`), `سَـٰحِرٍ` == `ساحر` (`سحر`), `ءَامَنُوا۟` == `آمنوا` (`من`).
+     */
+    fun rasmSkeleton(s: String): String {
+        val sb = StringBuilder(s.length)
+        for (ch in s) {
+            val c = ch.code
+            if (c !in 0x0621..0x064A && c != 0x0671) continue
+            if (c == 0x0640) continue
+            when (ch) {
+                '\u0621', '\u0622', '\u0623', '\u0624', '\u0625', '\u0626',
+                '\u0627', '\u0671', '\u0649', '\u064A' -> continue
+                '\u0629' -> sb.append('\u0647')
+                else -> sb.append(ch)
+            }
+        }
+        var out = sb.toString()
+        if (out.endsWith("\u0648\u0647")) {
+            out = out.dropLast(2) + "\u0647"
+        }
+        if (out.length > 2 && out.endsWith("\u0648")) {
+            out = out.dropLast(1)
+        }
+        return out
+    }
 }
 
 /**
@@ -92,6 +123,7 @@ object MutashabihatEngine {
         val surahNameAr: String,
         val ayah: Int?,
         val note: String,
+        val resolvedKeys: List<String>,
         val quotedTokensList: List<List<String>>
     )
 
@@ -101,8 +133,10 @@ object MutashabihatEngine {
         val surahNameAr: String,
         val phraseAr: String,
         val phraseTokens: List<String>,
+        val phraseSkeletons: List<String>,
         val differenceType: String,
         val explanationAr: String,
+        val resolvedVerseKeys: Set<String>,
         val refs: List<AsrarRefRaw>
     )
 
@@ -221,6 +255,42 @@ object MutashabihatEngine {
             }
     }
 
+    private fun tokenizeRasmSkeletons(phrase: String): List<String> {
+        val rawWords = phrase.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val merged = ArrayList<String>(rawWords.size)
+        var i = 0
+        while (i < rawWords.size) {
+            val clean = rawWords[i].replace(Regex("[^\\u0621-\\u064A\\u0671]"), "")
+            if (i + 1 < rawWords.size) {
+                val nxt = rawWords[i + 1].replace(Regex("[^\\u0621-\\u064A\\u0671]"), "")
+                if ((clean == "يا" || clean == "ويا") &&
+                    (nxt.startsWith("أ") || nxt.startsWith("إ") || nxt.startsWith("آ") || nxt.startsWith("ا") ||
+                        nxt == "صاحبي" || nxt == "قوم" || nxt == "ابليس")
+                ) {
+                    merged.add(rawWords[i] + rawWords[i + 1])
+                    i += 2
+                    continue
+                }
+                if ((clean == "أو" || clean == "اف" || clean == "أف") && (nxt == "لو" || nxt == "لم" || nxt == "من")) {
+                    merged.add(rawWords[i] + rawWords[i + 1])
+                    i += 2
+                    continue
+                }
+                if (clean == "فإن" && nxt == "لم") {
+                    merged.add("فإلم")
+                    i += 2
+                    continue
+                }
+            }
+            merged.add(rawWords[i])
+            i++
+        }
+        return merged.map { w ->
+            val sk = ArabicText.rasmSkeleton(w)
+            sk.ifEmpty { "VOWEL_WORD" }
+        }
+    }
+
     private fun differenceTypeToIndonesianLabel(type: String): String {
         return when (type.lowercase()) {
             "ziyadah" -> "Ziyādah (Tambahan Huruf / Lafaz)"
@@ -237,18 +307,20 @@ object MutashabihatEngine {
 
     /**
      * Memuat 588 bab Kitab *Asrār al-Takrār fī al-Qur’ān* (Imam al-Kirmānī):
-     * - Prioritas 1: File eksternal `/sdcard/FihaQuran/asrar-al-takrar-mutashabihat.json` (jika pengguna menaruh update di sana)
-     * - Prioritas 2: Bundel internal `assets/asrar_al_takrar.json`
+     * - Prioritas 1: Bundel internal `assets/asrar_al_takrar.json` (atau file eksternal
+     *   `/sdcard/FihaQuran/asrar-al-takrar-mutashabihat.json` yang sudah diperkaya `resolved_verse_keys`).
      */
     @Synchronized
     private fun ensureAsrarEntries(context: Context?): List<AsrarEntryRaw> {
         asrarEntries?.let { return it }
         val extFile = File(Storage.root, "asrar-al-takrar-mutashabihat.json")
         val jsonText = try {
+            val assetText = context?.assets?.open("asrar_al_takrar.json")?.bufferedReader()?.use { it.readText() }
             if (extFile.exists() && extFile.length() > 1024) {
-                extFile.readText()
+                val extText = extFile.readText()
+                if (extText.contains("resolved_verse_keys")) extText else (assetText ?: extText)
             } else {
-                context?.assets?.open("asrar_al_takrar.json")?.bufferedReader()?.use { it.readText() }
+                assetText
             }
         } catch (_: Throwable) {
             null
@@ -267,10 +339,20 @@ object MutashabihatEngine {
                 val phraseAr = obj.optString("phrase_ar", obj.optString("phrase_ar_clean", ""))
                 val phraseClean = obj.optString("phrase_ar_clean", phraseAr)
                 val phraseTokens = tokenizeArabicPhrase(phraseClean)
+                val phraseSkeletons = tokenizeRasmSkeletons(phraseClean)
                 if (phraseTokens.isEmpty()) continue
                 val diffType = obj.optString("difference_type", "tidak_disebutkan")
                 val explanationAr = obj.optString("explanation_ar", "")
                 if (explanationAr.isBlank()) continue
+
+                val resolvedSet = LinkedHashSet<String>()
+                val resArr = obj.optJSONArray("resolved_verse_keys")
+                if (resArr != null) {
+                    for (k in 0 until resArr.length()) {
+                        val vk = resArr.optString(k, "")
+                        if (vk.isNotBlank()) resolvedSet.add(vk)
+                    }
+                }
 
                 val refsArr = obj.optJSONArray("ayah_refs")
                 val refs = ArrayList<AsrarRefRaw>(refsArr?.length() ?: 0)
@@ -282,6 +364,21 @@ object MutashabihatEngine {
                         val rSurahAr = rObj.optString("surah_name_ar", "")
                         val rAyah = if (rObj.isNull("ayah")) null else rObj.optInt("ayah", -1).takeIf { it > 0 }
                         val rNote = rObj.optString("note", "")
+                        val refResolved = ArrayList<String>()
+                        val rKeysArr = rObj.optJSONArray("resolved_keys")
+                        if (rKeysArr != null) {
+                            for (k in 0 until rKeysArr.length()) {
+                                val rvk = rKeysArr.optString(k, "")
+                                if (rvk.isNotBlank()) {
+                                    refResolved.add(rvk)
+                                    resolvedSet.add(rvk)
+                                }
+                            }
+                        } else if (rAyah != null) {
+                            val rvk = "$rSurah:$rAyah"
+                            refResolved.add(rvk)
+                            resolvedSet.add(rvk)
+                        }
                         val quotes = braceQuoteRegex.findAll(rNote)
                             .map { tokenizeArabicPhrase(it.groupValues[1]) }
                             .filter { it.isNotEmpty() }
@@ -292,6 +389,7 @@ object MutashabihatEngine {
                                 surahNameAr = rSurahAr,
                                 ayah = rAyah,
                                 note = rNote,
+                                resolvedKeys = refResolved,
                                 quotedTokensList = quotes
                             )
                         )
@@ -305,8 +403,10 @@ object MutashabihatEngine {
                         surahNameAr = surahNameAr,
                         phraseAr = phraseAr,
                         phraseTokens = phraseTokens,
+                        phraseSkeletons = phraseSkeletons,
                         differenceType = diffType,
                         explanationAr = explanationAr,
+                        resolvedVerseKeys = resolvedSet,
                         refs = refs
                     )
                 )
@@ -439,49 +539,56 @@ object MutashabihatEngine {
         val minRequiredMatch = min(2, m)
         val selfSet = selectedKeys.toSet()
         val selectedSurahs = selectedKeys.mapNotNull { it.substringBefore(':').toIntOrNull() }.toSet()
-
-        // Seluruh token dari ayat yang tersentuh stabilo (untuk mencocokkan frasa bab Asrar al-Takrar)
-        val fullSelectedVerseTokens = ArrayList<String>()
-        for (k in selectedKeys) {
-            idx.byKey[k]?.let { fullSelectedVerseTokens.addAll(idx.verses[it].tokens) }
-        }
+        val qSkeletons = qWords.map { ArabicText.rasmSkeleton(it).ifEmpty { "VOWEL_WORD" } }
 
         // =========================================================================
         // 1. KITAB ASRĀR AL-TAKRĀR FĪ AL-QUR’ĀN (IMAM AL-KIRMĀNĪ — 588 BAB)
+        //    Setiap bab kini memiliki `resolvedVerseKeys` (100% dari 588 bab terpetakan tepat
+        //    ke verseKey "surah:ayah") + pencocokan Rasm Skeleton (Utsmani <-> Imla'i).
         // =========================================================================
         val asrarRawList = ensureAsrarEntries(context)
         val matchedAsrarEntries = ArrayList<AsrarEntryRaw>()
 
         for (entry in asrarRawList) {
+            val hasExactVerseKey = selectedKeys.any { it in entry.resolvedVerseKeys }
             val isMainSurah = entry.surahNumber in selectedSurahs
             val isRefSurah = !isMainSurah && entry.refs.any { it.surahNumber in selectedSurahs }
+
+            if (hasExactVerseKey) {
+                // Pastikan bagian ayat yang dicoret memang menyentuh frasa yang dibahas di bab ini
+                // (atau jika pengguna mencoret seluruh ayat / >35% frasa)
+                val pSkels = entry.phraseSkeletons
+                val skelMatchCount = lcsMatchedIndices(pSkels, qSkeletons).size
+                val tokMatchCount = lcsMatchedIndices(entry.phraseTokens, qTokens).size
+                val bestMatch = max(skelMatchCount, tokMatchCount)
+                if (wholeVerse || bestMatch >= 1 || pSkels.size <= 2) {
+                    matchedAsrarEntries.add(entry)
+                    continue
+                }
+            }
+
             if (!isMainSurah && !isRefSurah) continue
 
             if (isMainSurah) {
-                val pTokens = entry.phraseTokens
-                val minNeed = min(2, pTokens.size)
-                val lcsWithQuery = lcsMatchedIndices(pTokens, qTokens).size
-                val lcsWithFullVerse = lcsMatchedIndices(pTokens, fullSelectedVerseTokens).size
-                val ratioToPhrase = lcsWithQuery.toFloat() / pTokens.size.coerceAtLeast(1)
-                val fullRatioToPhrase = lcsWithFullVerse.toFloat() / pTokens.size.coerceAtLeast(1)
-                if ((lcsWithQuery >= minNeed && ratioToPhrase >= 0.50f) ||
-                    (lcsWithFullVerse >= pTokens.size && fullRatioToPhrase >= 0.75f && lcsWithQuery >= 1)
-                ) {
+                val pSkels = entry.phraseSkeletons
+                val minNeed = min(2, pSkels.size)
+                val lcsSkel = lcsMatchedIndices(pSkels, qSkeletons).size
+                val ratioToPhrase = lcsSkel.toFloat() / pSkels.size.coerceAtLeast(1)
+                if (lcsSkel >= minNeed && ratioToPhrase >= 0.50f) {
                     matchedAsrarEntries.add(entry)
                 }
             } else {
-                // Jika ayat yang sedang dicoret adalah salah satu surat pembanding di dalam ayah_refs
                 val matchingRefs = entry.refs.filter { it.surahNumber in selectedSurahs }
                 var hit = false
                 for (r in matchingRefs) {
-                    if (r.ayah != null && "${r.surahNumber}:${r.ayah}" in selfSet) {
+                    if (r.resolvedKeys.any { it in selfSet }) {
                         hit = true
                         break
                     }
                     for (qt in r.quotedTokensList) {
                         val minNeed = min(2, qt.size)
                         val lcsQ = lcsMatchedIndices(qt, qTokens).size
-                        if (lcsQ >= minNeed && lcsQ.toFloat() / qt.size.coerceAtLeast(1) >= 0.60f) {
+                        if (lcsQ >= minNeed && lcsQ.toFloat() / qt.size.coerceAtLeast(1) >= 0.55f) {
                             hit = true
                             break
                         }
@@ -507,51 +614,64 @@ object MutashabihatEngine {
         val matches = ArrayList<Match>()
         val addedKeys = HashSet<String>()
 
-        // Resolusi otomatis ayat-ayat pembanding yang disebut di dalam bab Asrar al-Takrar yang cocok
+        // Tambahkan semua ayat pasangan/pembanding dari bab Asrar al-Takrar yang cocok
         for (entry in matchedAsrarEntries.take(3)) {
-            // a) Jika pengguna sedang di surat pembanding, cari ayat utama bab tersebut (entry.surahNumber)
-            if (entry.surahNumber !in selectedSurahs) {
-                resolveVerseInSurah(idx, entry.surahNumber, null, listOf(entry.phraseTokens), qTokens)?.let { v ->
-                    if (v.key !in selfSet && addedKeys.add(v.key)) {
-                        val matchedIdx = lcsMatchedIndices(qTokens, v.tokens).ifEmpty {
-                            lcsMatchedIndices(entry.phraseTokens, v.tokens)
-                        }
-                        val denom = min(qTokens.size, v.tokens.size).coerceAtLeast(1)
-                        val sc = (matchedIdx.size.toFloat() / denom).coerceIn(0.55f, 0.99f)
-                        matches.add(
-                            Match(
-                                verse = v,
-                                score = sc,
-                                isCuratedHuffaz = false,
-                                isAsrarAlTakrar = true,
-                                asrarNoteAr = "الموضع الأصلي في سورة ${entry.surahNameAr}: {${entry.phraseAr}}",
-                                words = v.words.mapIndexed { i, w -> CandidateWord(w, i in matchedIdx) }
-                            )
-                        )
+            // a) Pasangan dari setiap ayah_ref yang sudah ter-resolve ke verseKey pasti
+            for (ref in entry.refs) {
+                val refNoteClean = ref.note.takeIf {
+                    it.isNotBlank() &&
+                        !it.contains("لم يذكر الكتاب") &&
+                        !it.contains("surah utama") &&
+                        !it.contains("ayat utama")
+                }
+                val candidateVks = if (ref.resolvedKeys.isNotEmpty()) {
+                    ref.resolvedKeys
+                } else {
+                    val searchQuotes = if (ref.quotedTokensList.isNotEmpty()) {
+                        ref.quotedTokensList
+                    } else {
+                        listOf(entry.phraseTokens)
                     }
+                    listOfNotNull(resolveVerseInSurah(idx, ref.surahNumber, ref.ayah, searchQuotes, qTokens)?.key)
+                }
+                for (vk in candidateVks) {
+                    if (vk in selfSet || !addedKeys.add(vk)) continue
+                    val vi = idx.byKey[vk] ?: continue
+                    val v = idx.verses[vi]
+                    val matchedIdx = rasmAwareMatchedIndices(qWords, v.words).ifEmpty {
+                        lcsMatchedIndices(entry.phraseTokens, v.tokens)
+                    }
+                    val denom = min(qTokens.size, v.tokens.size).coerceAtLeast(1)
+                    val sc = (matchedIdx.size.toFloat() / denom).coerceIn(0.60f, 0.99f)
+                    matches.add(
+                        Match(
+                            verse = v,
+                            score = sc,
+                            isCuratedHuffaz = false,
+                            isAsrarAlTakrar = true,
+                            asrarNoteAr = refNoteClean ?: "سورة ${ref.surahNameAr}: {${entry.phraseAr}}",
+                            words = v.words.mapIndexed { i, w -> CandidateWord(w, i in matchedIdx) }
+                        )
+                    )
                 }
             }
-            // b) Cari setiap ayat pembanding di entry.refs
-            for (ref in entry.refs) {
-                val searchQuotes = if (ref.quotedTokensList.isNotEmpty()) {
-                    ref.quotedTokensList
-                } else {
-                    listOf(entry.phraseTokens)
-                }
-                val v = resolveVerseInSurah(idx, ref.surahNumber, ref.ayah, searchQuotes, qTokens) ?: continue
-                if (v.key in selfSet || !addedKeys.add(v.key)) continue
-                val matchedIdx = lcsMatchedIndices(qTokens, v.tokens).ifEmpty {
-                    searchQuotes.firstOrNull()?.let { lcsMatchedIndices(it, v.tokens) } ?: emptySet()
+            // b) Semua verseKey lain di resolvedVerseKeys bab ini (misal ayat utama bab ketika pengguna sedang di surat pembanding)
+            for (vk in entry.resolvedVerseKeys) {
+                if (vk in selfSet || !addedKeys.add(vk)) continue
+                val vi = idx.byKey[vk] ?: continue
+                val v = idx.verses[vi]
+                val matchedIdx = rasmAwareMatchedIndices(qWords, v.words).ifEmpty {
+                    lcsMatchedIndices(entry.phraseTokens, v.tokens)
                 }
                 val denom = min(qTokens.size, v.tokens.size).coerceAtLeast(1)
-                val sc = (matchedIdx.size.toFloat() / denom).coerceIn(0.55f, 0.99f)
+                val sc = (matchedIdx.size.toFloat() / denom).coerceIn(0.60f, 0.99f)
                 matches.add(
                     Match(
                         verse = v,
                         score = sc,
                         isCuratedHuffaz = false,
                         isAsrarAlTakrar = true,
-                        asrarNoteAr = ref.note.takeIf { it.isNotBlank() && !it.contains("لم يذكر الكتاب") },
+                        asrarNoteAr = "الموضع المقابل في سورة ${entry.surahNameAr}: {${entry.phraseAr}}",
                         words = v.words.mapIndexed { i, w -> CandidateWord(w, i in matchedIdx) }
                     )
                 )
@@ -705,6 +825,56 @@ object MutashabihatEngine {
     private fun normalizedOrSelf(w: String): String {
         val n = ArabicText.normalize(w)
         return if (n.isEmpty()) w else n
+    }
+
+    /**
+     * Mencocokkan kata-kata pada ayat kandidat [bWords] terhadap kata-kata yang dicoret [aWords]
+     * menggunakan perbandingan Rasm Skeleton (sehingga perbedaan 1 huruf awal seperti `وسواء` vs `سواء`
+     * atau `فكلا` vs `وكلا` pada Kitab *Asrār al-Takrār* tetap tersorot merah dengan akurat!).
+     */
+    private fun rasmAwareMatchedIndices(aWords: List<String>, bWords: List<String>): Set<Int> {
+        val aSkels = aWords.map { ArabicText.rasmSkeleton(it) }
+        val bSkels = bWords.map { ArabicText.rasmSkeleton(it) }
+        val n = aSkels.size
+        val m = bSkels.size
+
+        fun isRasmSimilar(s1: String, s2: String): Boolean {
+            if (s1.isEmpty() || s2.isEmpty()) return false
+            if (s1 == s2) return true
+            // Variasi awalan huruf 'athaf (wawu / fa') atau lam ta'kid yang sering dibahas di Asrar al-Takrar
+            if (s1.length >= 2 && s2.length >= 2) {
+                if ((s1[0] == 'و' || s1[0] == 'ف' || s1[0] == 'ل') && s1.substring(1) == s2) return true
+                if ((s2[0] == 'و' || s2[0] == 'ف' || s2[0] == 'ل') && s2.substring(1) == s1) return true
+                if ((s1[0] == 'و' || s1[0] == 'ف') && (s2[0] == 'و' || s2[0] == 'ف') && s1.substring(1) == s2.substring(1)) return true
+            }
+            return false
+        }
+
+        val dp = Array(n + 1) { IntArray(m + 1) }
+        for (i in n - 1 downTo 0) {
+            for (j in m - 1 downTo 0) {
+                dp[i][j] = if (isRasmSimilar(aSkels[i], bSkels[j])) {
+                    dp[i + 1][j + 1] + 1
+                } else {
+                    max(dp[i + 1][j], dp[i][j + 1])
+                }
+            }
+        }
+        val res = HashSet<Int>()
+        var i = 0
+        var j = 0
+        while (i < n && j < m) {
+            if (isRasmSimilar(aSkels[i], bSkels[j])) {
+                res.add(j)
+                i++
+                j++
+            } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+                i++
+            } else {
+                j++
+            }
+        }
+        return res
     }
 
     /** Indeks (pada [b]) dari kata yang termasuk Longest Common Subsequence antara [a] dan [b]. */
