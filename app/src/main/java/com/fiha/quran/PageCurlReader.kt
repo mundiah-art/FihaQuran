@@ -471,10 +471,14 @@ fun InteractivePageCurlReader(
                                             else -> h * 0.85f
                                         }
                                         originCorner = Offset(0f, cornerY)
-                                        touchPoint = Offset(
-                                            change.position.x.coerceIn(4f, w * 1.8f),
-                                            change.position.y.coerceIn(-h * 0.35f, h * 1.35f)
+                                        val initPt = computeWeightedManualCurlPoint(
+                                            raw = change.position,
+                                            origin = originCorner,
+                                            dir = +1,
+                                            w = w,
+                                            h = h
                                         )
+                                        touchPoint = initPt
                                         isDraggingCurl = true
                                         change.consume()
                                     } else if (totalDx < 0f && currentPage > 1) {
@@ -487,44 +491,32 @@ fun InteractivePageCurlReader(
                                             else -> h * 0.85f
                                         }
                                         originCorner = Offset(w, cornerY)
-                                        touchPoint = Offset(
-                                            change.position.x.coerceIn(-w * 0.8f, w - 4f),
-                                            change.position.y.coerceIn(-h * 0.35f, h * 1.35f)
+                                        val initPt = computeWeightedManualCurlPoint(
+                                            raw = change.position,
+                                            origin = originCorner,
+                                            dir = -1,
+                                            w = w,
+                                            h = h
                                         )
+                                        touchPoint = initPt
                                         isDraggingCurl = true
                                         change.consume()
                                     }
                                 }
                             } else if (isDraggingCurl) {
-                                val raw = change.position
-                                // Efek bobot kertas natural (tactile paper weight resistance di awal tarikan)
-                                touchPoint = if (curlDirection == +1) {
-                                    val rawSpan = (raw.x / w).coerceIn(0.004f, 1.8f)
-                                    val weightedX = if (rawSpan < 1f) {
-                                        w * rawSpan.pow(1.14f)
-                                    } else {
-                                        raw.x
-                                    }
-                                    constrainCurlPoint(
-                                        touch = Offset(weightedX.coerceAtLeast(4f), raw.y),
-                                        origin = originCorner,
-                                        spineX = w,
-                                        h = h
-                                    )
-                                } else {
-                                    val rawSpan = ((w - raw.x) / w).coerceIn(0.004f, 1.8f)
-                                    val weightedX = if (rawSpan < 1f) {
-                                        w - w * rawSpan.pow(1.14f)
-                                    } else {
-                                        raw.x
-                                    }
-                                    constrainCurlPoint(
-                                        touch = Offset(weightedX.coerceAtMost(w - 4f), raw.y),
-                                        origin = originCorner,
-                                        spineX = 0f,
-                                        h = h
-                                    )
-                                }
+                                val targetWeighted = computeWeightedManualCurlPoint(
+                                    raw = change.position,
+                                    origin = originCorner,
+                                    dir = curlDirection,
+                                    w = w,
+                                    h = h
+                                )
+                                // Redaman mikro (tactile paper inertia): kertas mengejar posisi jari dengan
+                                // kelenturan halus sehingga tidak kaku seperti plastik/penggaris
+                                touchPoint = Offset(
+                                    x = touchPoint.x + (targetWeighted.x - touchPoint.x) * 0.64f,
+                                    y = touchPoint.y + (targetWeighted.y - touchPoint.y) * 0.60f
+                                )
                                 change.consume()
                             }
                         }
@@ -544,9 +536,9 @@ fun InteractivePageCurlReader(
                             val startPt = touchPoint
                             val dir = curlDirection
                             val completeFlip = if (dir == +1) {
-                                startPt.x > w * 0.34f || vx > 380f
+                                startPt.x > w * 0.36f || vx > 400f
                             } else {
-                                startPt.x < w * 0.66f || vx < -380f
+                                startPt.x < w * 0.64f || vx < -400f
                             }
 
                             val targetPt = if (completeFlip) {
@@ -563,20 +555,25 @@ fun InteractivePageCurlReader(
                                 }
                             }
 
+                            // Busur jatuh gravitasi saat kertas dilepas: kertas agak melengkung & turun
+                            // karena beratnya sendiri sebelum mendarat rata di permukaan mushaf
+                            val gravityDropArc = if (completeFlip) h * 0.065f else h * 0.035f
+
                             isAnimatingRelease = true
                             scope.launch {
                                 animProgress.snapTo(0f)
                                 animProgress.animateTo(
                                     targetValue = 1f,
                                     animationSpec = tween(
-                                        durationMillis = if (completeFlip) 385 else 275,
-                                        easing = CubicBezierEasing(0.18f, 0.88f, 0.28f, 1f)
+                                        durationMillis = if (completeFlip) 430 else 310,
+                                        easing = CubicBezierEasing(0.16f, 0.84f, 0.26f, 1f)
                                     )
                                 ) {
                                     val t = value
+                                    val parabolicSag = sin(t * Math.PI.toFloat()) * gravityDropArc
                                     touchPoint = Offset(
                                         x = startPt.x + (targetPt.x - startPt.x) * t,
-                                        y = startPt.y + (targetPt.y - startPt.y) * t
+                                        y = startPt.y + (targetPt.y - startPt.y) * t + parabolicSag
                                     )
                                 }
                                 val targetPage = if (completeFlip) {
@@ -928,6 +925,55 @@ fun InteractivePageCurlReader(
                 }
             }
         }
+    }
+}
+
+/**
+ * Menghitung posisi sudut kertas yang sedang ditarik secara manual dengan efek bobot kertas Mushaf (QPP):
+ * 1. Tegangan angkat awal (*initial peel tension*): di 0..50% tarikan pertama kertas terasa agak berat
+ *    dan padat, lalu mengayun lancar setelah melewati punggung tengah halaman.
+ * 2. Lengkungan gravitasi (*gravity paper sag*): saat kertas diangkat ke tengah, ujung kertas sedikit
+ *    melengkung turun karena bobot kertas itu sendiri.
+ */
+private fun computeWeightedManualCurlPoint(
+    raw: Offset,
+    origin: Offset,
+    dir: Int,
+    w: Float,
+    h: Float
+): Offset {
+    return if (dir == +1) {
+        val rawSpan = (raw.x / w).coerceIn(0.004f, 1.85f)
+        val weightedX = if (rawSpan < 1f) {
+            w * rawSpan.pow(1.22f)
+        } else {
+            raw.x
+        }
+        val progress = (weightedX / w).coerceIn(0f, 1f)
+        val gravitySag = sin(progress * Math.PI.toFloat()) * h * 0.042f
+        val dampedY = origin.y + (raw.y - origin.y) * 0.86f + gravitySag
+        constrainCurlPoint(
+            touch = Offset(weightedX.coerceAtLeast(4f), dampedY),
+            origin = origin,
+            spineX = w,
+            h = h
+        )
+    } else {
+        val rawSpan = ((w - raw.x) / w).coerceIn(0.004f, 1.85f)
+        val weightedX = if (rawSpan < 1f) {
+            w - w * rawSpan.pow(1.22f)
+        } else {
+            raw.x
+        }
+        val progress = ((w - weightedX) / w).coerceIn(0f, 1f)
+        val gravitySag = sin(progress * Math.PI.toFloat()) * h * 0.042f
+        val dampedY = origin.y + (raw.y - origin.y) * 0.86f + gravitySag
+        constrainCurlPoint(
+            touch = Offset(weightedX.coerceAtMost(w - 4f), dampedY),
+            origin = origin,
+            spineX = 0f,
+            h = h
+        )
     }
 }
 
