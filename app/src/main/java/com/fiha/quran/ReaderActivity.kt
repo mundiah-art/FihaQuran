@@ -937,13 +937,17 @@ private fun MushafPageView(
     var scale by remember(pageNumber) { mutableFloatStateOf(1f) }
     var offset by remember(pageNumber) { mutableStateOf(Offset.Zero) }
 
+    val isRightPage = (pageNumber % 2 == 1)
     val (juz, pageInJuz) = remember(pageNumber) { pageInJuzTwenty(pageNumber) }
     val arabicFooter = remember(pageNumber) {
         val maxInJuz = juzPageBounds(juz).maxPageInJuz.toArabicDigits()
-        "${pageNumber.toArabicDigits()}   •   جُزْء ${juz.toArabicDigits()}  ( ${pageInJuz.toArabicDigits()} / $maxInJuz )"
+        val sideLabel = if (isRightPage) "يمين" else "يسار"
+        "${pageNumber.toArabicDigits()}   •   جُزْء ${juz.toArabicDigits()}  ( ${pageInJuz.toArabicDigits()} / $maxInJuz )   •   $sideLabel"
     }
 
     val highlightPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val edgeFillPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val edgeLinePaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     val dstRect = remember { Rect() }
 
     BoxWithConstraints(
@@ -985,16 +989,19 @@ private fun MushafPageView(
     ) {
         val w = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val h = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val stackTotalWidth = 10f * density
+        val availW = (w - stackTotalWidth).coerceAtLeast(1f)
+        val pageAreaLeft = if (isRightPage) 0f else stackTotalWidth
 
         // Halaman mushaf dipusatkan secara vertikal 100% penuh di tengah layar (persis aplikasi Quran asli)
         fun computePageRect(): Rect {
             val bmp = bitmap
             val bw = (bmp?.width ?: 1024).toFloat().coerceAtLeast(1f)
             val bh = (bmp?.height ?: 1656).toFloat().coerceAtLeast(1f)
-            val s = min(w / bw, h / bh)
+            val s = min(availW / bw, h / bh)
             val dw = (bw * s).roundToInt()
             val dh = (bh * s).roundToInt()
-            val left = ((w - dw) * 0.5f).roundToInt()
+            val left = (pageAreaLeft + (availW - dw) * 0.5f).roundToInt()
             val top = ((h - dh) * 0.5f).roundToInt()
             return Rect(left, top, left + dw, top + dh)
         }
@@ -1016,7 +1023,12 @@ private fun MushafPageView(
                     contentDescription = "Halaman $pageNumber",
                     contentScale = ContentScale.Fit,
                     colorFilter = if (nightMode) ColorFilter.colorMatrix(InvertColorMatrix) else null,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = if (isRightPage) 10.dp else 0.dp,
+                            end = if (isRightPage) 0.dp else 10.dp
+                        )
                 )
 
                 val allStrokes = if (livePreviewStroke != null) strokes + livePreviewStroke!! else strokes
@@ -1110,11 +1122,24 @@ private fun MushafPageView(
                             }
                         }
                 ) {
+                    val nativeCanvas = drawContext.canvas.nativeCanvas
+                    // Gambar tumpukan 3 lembar halaman di pinggir luar & bayangan jilidan tengah
+                    drawMushafBookEdgesAndSpine(
+                        canvas = nativeCanvas,
+                        isRightPage = isRightPage,
+                        w = w,
+                        h = h,
+                        density = density,
+                        stackTotalWidth = stackTotalWidth,
+                        fillPaint = edgeFillPaint,
+                        linePaint = edgeLinePaint,
+                        nightMode = nightMode
+                    )
                     if (allStrokes.isNotEmpty()) {
                         val r = computePageRect()
                         dstRect.set(r)
                         HighlightManager.drawPageHighlights(
-                            canvas = drawContext.canvas.nativeCanvas,
+                            canvas = nativeCanvas,
                             strokes = allStrokes,
                             pageDstRect = dstRect,
                             paint = highlightPaint,

@@ -314,17 +314,21 @@ fun InteractivePageCurlReader(
         val clipUnderPath = remember { Path() }
         val clipBacksidePath = remember { Path() }
 
-        // Helper untuk menghitung Rect gambar halaman saat ini (memperhitungkan zoom/pan).
+        // Helper untuk menghitung Rect gambar halaman saat ini (memperhitungkan zoom/pan & tumpukan 3 halaman).
         // Halaman mushaf dipusatkan secara vertikal 100% penuh di tengah layar (persis aplikasi Quran asli)
         // tanpa didorong naik ke atas oleh badge nomor halaman!
         fun computePageRect(): Rect {
             val bmp = currBitmap
             val bw = (bmp?.width ?: 1024).toFloat().coerceAtLeast(1f)
             val bh = (bmp?.height ?: 1656).toFloat().coerceAtLeast(1f)
-            val scale = min(w / bw, h / bh)
+            val isRightPage = (currentPage % 2 == 1)
+            val stackTotalWidth = 10f * density
+            val availW = (w - stackTotalWidth).coerceAtLeast(1f)
+            val pageAreaLeft = if (isRightPage) 0f else stackTotalWidth
+            val scale = min(availW / bw, h / bh)
             val dw = (bw * scale).roundToInt()
             val dh = (bh * scale).roundToInt()
-            val left = ((w - dw) * 0.5f).roundToInt()
+            val left = (pageAreaLeft + (availW - dw) * 0.5f).roundToInt()
             val top = ((h - dh) * 0.5f).roundToInt()
             return Rect(left, top, left + dw, top + dh)
         }
@@ -1218,13 +1222,35 @@ internal fun drawPageWithArabicFooter(
     nightMode: Boolean,
     drawFooter: Boolean
 ) {
+    // Indikator Halaman Kanan (Ganjil) vs Halaman Kiri (Genap) ala Mushaf Cetak & Aplikasi Quran Resmi:
+    // - Halaman Ganjil (1, 3, 5...): Halaman Kanan -> Tumpukan 3 halaman di tepi KANAN luar, bayangan jilidan di KIRI dalam
+    // - Halaman Genap (2, 4, 6...): Halaman Kiri -> Tumpukan 3 halaman di tepi KIRI luar, bayangan jilidan di KANAN dalam
+    val isRightPage = (pageNumber % 2 == 1)
+    val stackTotalWidth = 10f * density
+    val availW = (w - stackTotalWidth).coerceAtLeast(1f)
+    val pageAreaLeft = if (isRightPage) 0f else stackTotalWidth
+
+    if (drawFooter) {
+        drawMushafBookEdgesAndSpine(
+            canvas = canvas,
+            isRightPage = isRightPage,
+            w = w,
+            h = h,
+            density = density,
+            stackTotalWidth = stackTotalWidth,
+            fillPaint = pillPaint,
+            linePaint = borderPaint,
+            nightMode = nightMode
+        )
+    }
+
     if (bmp != null) {
         val bw = bmp.width.toFloat().coerceAtLeast(1f)
         val bh = bmp.height.toFloat().coerceAtLeast(1f)
-        val scale = min(w / bw, h / bh)
+        val scale = min(availW / bw, h / bh)
         val dw = (bw * scale).roundToInt()
         val dh = (bh * scale).roundToInt()
-        val left = ((w - dw) * 0.5f).roundToInt()
+        val left = (pageAreaLeft + (availW - dw) * 0.5f).roundToInt()
         val top = ((h - dh) * 0.5f).roundToInt()
         dstRect.set(left, top, left + dw, top + dh)
         canvas.drawBitmap(bmp, null, dstRect, pagePaint)
@@ -1248,7 +1274,7 @@ internal fun drawPageWithArabicFooter(
         } else {
             android.graphics.Color.rgb(90, 85, 75)
         }
-        canvas.drawText("Menyiapkan halaman $pageNumber…", w * 0.5f, h * 0.48f, mainTextPaint)
+        canvas.drawText("Menyiapkan halaman $pageNumber…", pageAreaLeft + availW * 0.5f, h * 0.48f, mainTextPaint)
     }
 
     if (drawFooter) {
@@ -1258,10 +1284,11 @@ internal fun drawPageWithArabicFooter(
         val juzPageArabic = pageInJuz.toArabicDigits()
         val juzMaxArabic = maxInJuz.toArabicDigits()
         val juzNumArabic = juz.toArabicDigits()
+        val sideLabel = if (isRightPage) "يمين" else "يسار"
 
-        val labelText = "$totalArabic   •   جُزْء $juzNumArabic  ( $juzPageArabic / $juzMaxArabic )"
+        val labelText = "$totalArabic   •   جُزْء $juzNumArabic  ( $juzPageArabic / $juzMaxArabic )   •   $sideLabel"
 
-        mainTextPaint.textSize = 13.5f * density
+        mainTextPaint.textSize = 13f * density
         mainTextPaint.color = if (nightMode) {
             android.graphics.Color.rgb(230, 225, 210)
         } else {
@@ -1272,12 +1299,13 @@ internal fun drawPageWithArabicFooter(
         val padH = 13f * density
         val pillW = textWidth + padH * 2f
         val pillH = 22f * density
-        val centerX = w * 0.5f
+        val centerX = pageAreaLeft + availW * 0.5f
         val bottomY = h - 7f * density
         val topY = bottomY - pillH
 
         pillRect.set(centerX - pillW * 0.5f, topY, centerX + pillW * 0.5f, bottomY)
 
+        pillPaint.shader = null
         pillPaint.color = if (nightMode) {
             android.graphics.Color.argb(215, 28, 28, 30)
         } else {
@@ -1297,4 +1325,127 @@ internal fun drawPageWithArabicFooter(
         val textBaseline = pillRect.centerY() - (fm.ascent + fm.descent) * 0.5f
         canvas.drawText(labelText, centerX, textBaseline, mainTextPaint)
     }
+}
+
+/**
+ * Menggambar:
+ * 1. Tumpukan 3 lembar halaman (*3-Page Stack Edge*) di pinggir luar halaman:
+ *    - Di tepi KANAN untuk Halaman Ganjil (Halaman Kanan / [isRightPage] = true)
+ *    - Di tepi KIRI untuk Halaman Genap (Halaman Kiri / [isRightPage] = false)
+ * 2. Bayangan halus lekukan jilidan tengah buku (*Inner Spine / Gutter Shadow*) di sisi sebaliknya.
+ */
+internal fun drawMushafBookEdgesAndSpine(
+    canvas: android.graphics.Canvas,
+    isRightPage: Boolean,
+    w: Float,
+    h: Float,
+    density: Float,
+    stackTotalWidth: Float,
+    fillPaint: Paint,
+    linePaint: Paint,
+    nightMode: Boolean
+) {
+    val stepW = stackTotalWidth / 3f
+    val savedStrokeWidth = linePaint.strokeWidth
+    linePaint.strokeWidth = (1.1f * density).coerceAtLeast(1f)
+
+    // Warna 3 lapis tumpukan kertas (dari terdalam ke terluar semakin sedikit lebih teduh)
+    val sheetBgColors = if (nightMode) {
+        intArrayOf(
+            android.graphics.Color.rgb(24, 24, 26),
+            android.graphics.Color.rgb(31, 31, 34),
+            android.graphics.Color.rgb(38, 38, 42)
+        )
+    } else {
+        intArrayOf(
+            android.graphics.Color.rgb(244, 239, 225),
+            android.graphics.Color.rgb(236, 230, 214),
+            android.graphics.Color.rgb(227, 220, 202)
+        )
+    }
+    val creaseLineColor = if (nightMode) {
+        android.graphics.Color.argb(150, 85, 82, 74)
+    } else {
+        android.graphics.Color.argb(175, 172, 158, 132)
+    }
+
+    fillPaint.shader = null
+    linePaint.color = creaseLineColor
+
+    if (isRightPage) {
+        // Halaman Kanan (Ganjil): Tumpukan 3 lembar di tepi KANAN (w - stackTotalWidth .. w)
+        val baseX = w - stackTotalWidth
+        for (i in 0 until 3) {
+            val l = baseX + i * stepW
+            val r = l + stepW
+            val insetY = (i + 1) * 3.5f * density
+            fillPaint.color = sheetBgColors[i]
+            canvas.drawRect(l, insetY, r, h - insetY, fillPaint)
+            canvas.drawLine(l, insetY, l, h - insetY, linePaint)
+            // Garis lipatan sudut atas & bawah tiap lembar tumpukan
+            canvas.drawLine(l, insetY, r, insetY + 1.5f * density, linePaint)
+            canvas.drawLine(l, h - insetY, r, h - insetY - 1.5f * density, linePaint)
+        }
+
+        // Bayangan jilidan tengah buku (Spine Shadow) di tepi KIRI (0 .. spineW)
+        val spineW = 18f * density
+        fillPaint.shader = LinearGradient(
+            0f, 0f, spineW, 0f,
+            if (nightMode) {
+                intArrayOf(
+                    android.graphics.Color.argb(135, 0, 0, 0),
+                    android.graphics.Color.argb(45, 0, 0, 0),
+                    android.graphics.Color.argb(0, 0, 0, 0)
+                )
+            } else {
+                intArrayOf(
+                    android.graphics.Color.argb(68, 95, 82, 60),
+                    android.graphics.Color.argb(24, 95, 82, 60),
+                    android.graphics.Color.argb(0, 95, 82, 60)
+                )
+            },
+            floatArrayOf(0f, 0.45f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, spineW, h, fillPaint)
+        fillPaint.shader = null
+    } else {
+        // Halaman Kiri (Genap): Tumpukan 3 lembar di tepi KIRI (0 .. stackTotalWidth)
+        for (i in 0 until 3) {
+            // i = 0 paling dekat halaman utama, i = 2 paling luar kiri
+            val r = stackTotalWidth - i * stepW
+            val l = r - stepW
+            val insetY = (i + 1) * 3.5f * density
+            fillPaint.color = sheetBgColors[i]
+            canvas.drawRect(l, insetY, r, h - insetY, fillPaint)
+            canvas.drawLine(r, insetY, r, h - insetY, linePaint)
+            canvas.drawLine(r, insetY, l, insetY + 1.5f * density, linePaint)
+            canvas.drawLine(r, h - insetY, l, h - insetY - 1.5f * density, linePaint)
+        }
+
+        // Bayangan jilidan tengah buku (Spine Shadow) di tepi KANAN (w - spineW .. w)
+        val spineW = 18f * density
+        fillPaint.shader = LinearGradient(
+            w, 0f, w - spineW, 0f,
+            if (nightMode) {
+                intArrayOf(
+                    android.graphics.Color.argb(135, 0, 0, 0),
+                    android.graphics.Color.argb(45, 0, 0, 0),
+                    android.graphics.Color.argb(0, 0, 0, 0)
+                )
+            } else {
+                intArrayOf(
+                    android.graphics.Color.argb(68, 95, 82, 60),
+                    android.graphics.Color.argb(24, 95, 82, 60),
+                    android.graphics.Color.argb(0, 95, 82, 60)
+                )
+            },
+            floatArrayOf(0f, 0.45f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(w - spineW, 0f, w, h, fillPaint)
+        fillPaint.shader = null
+    }
+
+    linePaint.strokeWidth = savedStrokeWidth
 }
