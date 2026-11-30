@@ -79,6 +79,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -231,29 +232,43 @@ private fun ReaderScreen(
         pageCount = { QuranData.TOTAL_PAGES }
     )
 
-    // Loop fisika untuk Mode Swipe Classic ketika slider per-Juz digeser (rapid horizontal deck glide)
-    LaunchedEffect(pageCurlEnabled, isScrubbing, scrubTargetPageFloat) {
-        if (!pageCurlEnabled && (isScrubbing || isClassicGliding)) {
+    val latestIsScrubbing by rememberUpdatedState(isScrubbing)
+    val latestScrubTargetFloat by rememberUpdatedState(scrubTargetPageFloat)
+
+    LaunchedEffect(pageCurlEnabled, isScrubbing) {
+        if (!pageCurlEnabled && isScrubbing) {
             isClassicGliding = true
+        }
+    }
+
+    // Loop fisika untuk Mode Swipe Classic ketika slider per-Juz digeser (rapid horizontal deck glide)
+    LaunchedEffect(pageCurlEnabled, isClassicGliding) {
+        if (!pageCurlEnabled && isClassicGliding) {
             var lastNanos = 0L
+            var filteredTarget = latestScrubTargetFloat
             while (true) {
-                var keepGoing = false
+                var keepGoing = true
                 withFrameNanos { nanos ->
                     val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
                     lastNanos = nanos
-                    val target = if (isScrubbing) {
-                        scrubTargetPageFloat
+                    val raw = latestScrubTargetFloat
+                    val scrubbing = latestIsScrubbing
+                    if (abs(raw - filteredTarget) > 0.025f) {
+                        filteredTarget += (raw - filteredTarget) * (22f * dt).coerceAtMost(0.85f)
+                    }
+                    val target = if (scrubbing) {
+                        filteredTarget
                     } else {
-                        scrubTargetPageFloat.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES).toFloat()
+                        raw.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES).toFloat()
                     }
                     val diff = target - classicGlideVisualPage
-                    val stiffness = if (isScrubbing) 17f else 22f
+                    val stiffness = if (scrubbing) 17f else 22f
                     classicGlideVisualPage += diff * (stiffness * dt).coerceAtMost(0.85f)
 
-                    keepGoing = isScrubbing || abs(diff) > 0.006f
-                    if (!keepGoing) {
+                    if (!scrubbing && abs(diff) <= 0.005f) {
                         classicGlideVisualPage = target
                         isClassicGliding = false
+                        keepGoing = false
                     }
                 }
                 if (!keepGoing) break

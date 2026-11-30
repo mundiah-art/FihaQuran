@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -113,6 +114,11 @@ fun InteractivePageCurlReader(
     var riffleLastDir by remember { mutableIntStateOf(1) }
     var isRiffleActive by remember { mutableStateOf(false) }
 
+    // Gunakan rememberUpdatedState agar loop fisika withFrameNanos TIDAK pernah di-cancel/restart
+    // setiap kali slider mengirim perubahan angka mikro!
+    val latestIsScrubbing by rememberUpdatedState(isScrubbing)
+    val latestScrubTargetFloat by rememberUpdatedState(scrubTargetPageFloat)
+
     // Sinkronkan posisi visual saat berpindah halaman secara normal (di luar scrubbing)
     LaunchedEffect(currentPage, isScrubbing) {
         if (!isScrubbing && !isRiffleActive) {
@@ -120,76 +126,103 @@ fun InteractivePageCurlReader(
         }
     }
 
-    // Loop fisika 60/120fps yang sangat ringan (hanya aktif selama slider digeser atau kertas sedang jatuh menutup)
+    // Aktifkan loop fisika saat slider disentuh atau target berubah
     LaunchedEffect(isScrubbing, scrubTargetPageFloat) {
-        if (isScrubbing || isRiffleActive || abs(scrubTargetPageFloat - riffleVisualPage) > 0.005f) {
+        if (isScrubbing || abs(scrubTargetPageFloat - riffleVisualPage) > 0.01f) {
             isRiffleActive = true
-            var lastNanos = 0L
-            while (true) {
-                var keepGoing = false
-                withFrameNanos { nanos ->
-                    val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
-                    lastNanos = nanos
+        }
+    }
 
-                    // Baik saat slider masih ditahan maupun sudah dilepas, ketika jari melambat/berhenti
-                    // kita biarkan kertas mendarat lembut ke halaman bulat terdekat (tanpa menggantung/bergetar di tengah!)
-                    val nearestIntTarget = scrubTargetPageFloat.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES).toFloat()
-                    val rawDiffToFinger = scrubTargetPageFloat - riffleVisualPage
-                    val instFingerSpeed = abs(rawDiffToFinger) / dt
+    // Loop fisika tunggal 60/120fps yang berjalan kontinu tanpa pernah terputus selama riffling aktif
+    LaunchedEffect(isRiffleActive) {
+        if (!isRiffleActive) return@LaunchedEffect
+        var lastNanos = 0L
+        var filteredSliderTarget = latestScrubTargetFloat
+        var prevRawSliderTarget = latestScrubTargetFloat
+        var smoothedFingerSpeed = 0f
+        var idleHoldSeconds = 0f
 
-                    // Jika jari di slider sedang berhenti atau bergerak sangat pelan, tarik lembut menuju
-                    // halaman bulat terdekat agar kertas jatuh menutup rata dan tidak pernah bergetar!
-                    val target = if (!isScrubbing || instFingerSpeed < 1.35f) {
-                        nearestIntTarget
-                    } else {
-                        scrubTargetPageFloat
-                    }
-                    val diff = target - riffleVisualPage
+        while (true) {
+            var keepGoing = true
+            withFrameNanos { nanos ->
+                val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                lastNanos = nanos
 
-                    // Inersia lembaran kertas: mengejar target dengan redaman mulus bebas osilasi
-                    val stiffness = if (isScrubbing) 14f else 17f
-                    val step = diff * (stiffness * dt).coerceAtMost(0.75f)
-                    riffleVisualPage += step
-                    val instVel = step / dt
-                    riffleVelocity = riffleVelocity * 0.78f + instVel * 0.22f
+                val rawSlider = latestScrubTargetFloat
+                val scrubbing = latestIsScrubbing
 
-                    // Hysteresis arah yang kuat agar arah lipatan kertas tidak pernah bolak-balik (bergetar)
-                    if (riffleVelocity > 0.45f) {
-                        riffleLastDir = +1
-                    } else if (riffleVelocity < -0.45f) {
-                        riffleLastDir = -1
-                    } else if (diff > 0.12f) {
-                        riffleLastDir = +1
-                    } else if (diff < -0.12f) {
-                        riffleLastDir = -1
-                    }
-
-                    // Tinggi angkatan kertas (riffleSettleLift) murni didorong oleh kecepatan aktual & jarak ke halaman bulat
-                    val speedNorm = ((abs(riffleVelocity) - 0.15f).coerceAtLeast(0f) / 6.0f).coerceIn(0f, 1f)
-                    val distToNearestInt = abs(nearestIntTarget - riffleVisualPage)
-                    val distNorm = (distToNearestInt * 2.1f).coerceIn(0f, 1f)
-                    val desiredLift = maxOf(speedNorm, distNorm)
-
-                    riffleSettleLift = if (desiredLift > riffleSettleLift) {
-                        (riffleSettleLift + (desiredLift - riffleSettleLift) * (16f * dt).coerceAtMost(1f)).coerceIn(0f, 1f)
-                    } else {
-                        // Gravitasi kertas jatuh menutup dengan sangat halus (exponential + linear soft landing)
-                        val decay = riffleSettleLift * (1f - (10f * dt).coerceAtMost(0.45f)) - dt * 0.85f
-                        decay.coerceAtLeast(0f)
-                    }
-
-                    keepGoing = abs(diff) > 0.003f || riffleSettleLift > 0.004f
-                    if (!keepGoing) {
-                        riffleVisualPage = nearestIntTarget
-                        riffleVelocity = 0f
-                        riffleSettleLift = 0f
-                        if (!isScrubbing) {
-                            isRiffleActive = false
-                        }
-                    }
+                // 1. Deadband filter pada input slider: abaikan getaran mikro touchscreen (< 0.035 halaman)
+                val rawDelta = rawSlider - prevRawSliderTarget
+                val rawSpeed = if (abs(rawDelta) > 0.025f) {
+                    prevRawSliderTarget = rawSlider
+                    abs(rawDelta) / dt
+                } else {
+                    0f
                 }
-                if (!keepGoing) break
+                smoothedFingerSpeed = smoothedFingerSpeed * 0.84f + rawSpeed * 0.16f
+
+                if (abs(rawSlider - filteredSliderTarget) > 0.032f) {
+                    filteredSliderTarget += (rawSlider - filteredSliderTarget) * (22f * dt).coerceAtMost(0.85f)
+                }
+
+                if (smoothedFingerSpeed < 0.25f) {
+                    idleHoldSeconds += dt
+                } else {
+                    idleHoldSeconds = 0f
+                }
+
+                // 2. Target hanya snap ke halaman bulat saat slider dilepas ATAU jari benar-benar diam
+                // menahan slider selama >= 180ms. Selama jari digeser pelan, target mengikuti jari secara
+                // kontinu tanpa bolak-balik!
+                val nearestIntTarget = filteredSliderTarget.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES).toFloat()
+                val shouldSettleToInt = !scrubbing || idleHoldSeconds >= 0.18f
+                val target = if (shouldSettleToInt) nearestIntTarget else filteredSliderTarget
+                val diff = target - riffleVisualPage
+
+                // 3. Inersia lembaran kertas: mengejar target dengan redaman mulus bebas osilasi
+                val stiffness = if (shouldSettleToInt) 13f else 16f
+                val step = diff * (stiffness * dt).coerceAtMost(0.75f)
+                riffleVisualPage += step
+                val instVel = step / dt
+                riffleVelocity = riffleVelocity * 0.82f + instVel * 0.18f
+
+                // 4. Hysteresis arah yang kuat agar arah lipatan kertas tidak pernah bolak-balik
+                if (riffleVelocity > 0.35f && rawDelta >= -0.01f) {
+                    riffleLastDir = +1
+                } else if (riffleVelocity < -0.35f && rawDelta <= 0.01f) {
+                    riffleLastDir = -1
+                } else if (diff > 0.16f) {
+                    riffleLastDir = +1
+                } else if (diff < -0.16f) {
+                    riffleLastDir = -1
+                }
+
+                // 5. Tinggi angkatan kertas (riffleSettleLift): saat digeser pelan mengikuti progres pecahan
+                // halaman secara tenang, saat berhenti perlahan jatuh ke 0 (gravity drop)
+                val speedNorm = ((abs(riffleVelocity) - 0.12f).coerceAtLeast(0f) / 5.5f).coerceIn(0f, 1f)
+                val fracFromInt = abs(riffleVisualPage - riffleVisualPage.roundToInt()) * 2f // 0 di bulat, 1 di X.5
+                val desiredLift = if (shouldSettleToInt) {
+                    (abs(nearestIntTarget - riffleVisualPage) * 1.8f).coerceIn(0f, 1f)
+                } else {
+                    maxOf(speedNorm, (fracFromInt * 0.85f).coerceIn(0f, 0.85f))
+                }
+
+                riffleSettleLift = if (desiredLift > riffleSettleLift) {
+                    (riffleSettleLift + (desiredLift - riffleSettleLift) * (14f * dt).coerceAtMost(1f)).coerceIn(0f, 1f)
+                } else {
+                    val decay = riffleSettleLift * (1f - (8.5f * dt).coerceAtMost(0.4f)) - dt * 0.65f
+                    decay.coerceAtLeast(0f)
+                }
+
+                if (!scrubbing && abs(diff) <= 0.003f && riffleSettleLift <= 0.004f) {
+                    riffleVisualPage = nearestIntTarget
+                    riffleVelocity = 0f
+                    riffleSettleLift = 0f
+                    isRiffleActive = false
+                    keepGoing = false
+                }
             }
+            if (!keepGoing) break
         }
     }
 
@@ -661,31 +694,30 @@ fun InteractivePageCurlReader(
                 ty = touchPoint.y
             } else if (isRiffleActive && (riffleSettleLift > 0.015f || (rawFrac in 0.008f..0.992f && pFloor != pCeil))) {
                 effectiveDir = riffleLastDir
-                // Progress setiap lembar kertas yang berkelebat (0..1) dikalikan tinggi angkatan gravitasi
+                // Progress murni berdasarkan posisi kontinu lembaran (0..1) tanpa dikalikan fluktuasi kecepatan,
+                // sehingga ketika slider ditahan atau digeser pelan lipatan kertas 100% stabil dan tidak bergetar!
                 val sheetPhase = if (effectiveDir >= 0) rawFrac else (1f - rawFrac)
-                // Saat slider bergerak cepat namun berada tepat di batas bilangan bulat, tetap angkat
-                // sedikit sudut kertas sesuai momentum riffleSettleLift agar terasa seperti buku di-riffle
-                val baseProgress = if (rawFrac in 0.01f..0.99f) {
+                val baseProgress = if (rawFrac in 0.008f..0.992f) {
                     sheetPhase
                 } else {
-                    0.24f * riffleSettleLift
+                    0.18f * riffleSettleLift
                 }
-                val weightedProgress = (baseProgress * (0.35f + 0.65f * riffleSettleLift)).coerceIn(0.01f, 0.96f)
-                val archLift = sin(weightedProgress * Math.PI.toFloat()) * h * 0.14f * riffleSettleLift
+                val weightedProgress = baseProgress.coerceIn(0.01f, 0.96f)
+                val archLift = sin(weightedProgress * Math.PI.toFloat()) * h * 0.09f
 
                 if (effectiveDir >= 0) {
                     topPageNum = pFloor
                     underPageNum = pCeil
                     ox = 0f
                     oy = h * 0.88f
-                    tx = (w * (0.05f + weightedProgress * 1.48f)).coerceIn(6f, w * 1.85f)
+                    tx = (w * (0.04f + weightedProgress * 1.48f)).coerceIn(6f, w * 1.85f)
                     ty = (oy - archLift).coerceIn(h * 0.22f, h * 0.96f)
                 } else {
                     topPageNum = pCeil
                     underPageNum = pFloor
                     ox = w
                     oy = h * 0.88f
-                    tx = (w - w * (0.05f + weightedProgress * 1.48f)).coerceIn(-w * 0.85f, w - 6f)
+                    tx = (w - w * (0.04f + weightedProgress * 1.48f)).coerceIn(-w * 0.85f, w - 6f)
                     ty = (oy - archLift).coerceIn(h * 0.22f, h * 0.96f)
                 }
                 topBmp = getCachedBitmap(topPageNum)
