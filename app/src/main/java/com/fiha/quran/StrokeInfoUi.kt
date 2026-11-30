@@ -324,13 +324,13 @@ private fun ReadyContent(
         Spacer(modifier = Modifier.height(10.dp))
 
         Text(
-            text = "📖 Rahasia Perbedaan Lafaz (Kitab Asrār al-Takrār)",
+            text = "📖 Tinjauan Kitab Asrār al-Takrār (Al-Kirmānī)",
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             color = QuranColors.TextPrimary
         )
         Text(
-            text = "Penjelasan Imam Mahmūd bin Hamzah al-Kirmānī (w. 505 H) tentang rahasia perbedaan & pengulangan lafaz ayat ini:",
+            text = "Kajian Imam Mahmūd bin Hamzah al-Kirmānī (w. 505 H) tentang keunikan lafaz, rahasia perbedaan, dan pengulangan ayat ini:",
             fontSize = 12.sp,
             color = QuranColors.TextSecondary,
             modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
@@ -404,7 +404,7 @@ private fun ReadyContent(
     Spacer(modifier = Modifier.height(10.dp))
 
     Text(
-        text = "Ayat Lain yang Mirip (${result.matches.size})",
+        text = "Kajian Lafaz Terkait & Ayat Mirip (${result.matches.size})",
         fontSize = 15.sp,
         fontWeight = FontWeight.Medium,
         color = QuranColors.TextPrimary
@@ -412,14 +412,14 @@ private fun ReadyContent(
 
     if (result.matches.isEmpty()) {
         Text(
-            text = "Tidak ditemukan ayat lain dengan kemiripan frasa ≥ 50%.",
+            text = "Tidak ditemukan lafaz terkait atau ayat lain dengan kemiripan frasa ≥ 50%.",
             fontSize = 14.sp,
             color = QuranColors.TextSecondary,
             modifier = Modifier.padding(top = 6.dp)
         )
     } else {
         Text(
-            text = "Kata berwarna MERAH = bagian lafaz yang SAMA/MIRIP dengan yang Anda stabilo (pencocokan matematis dibatasi ≥ 50%). Ketuk ayat untuk membuka halamannya.",
+            text = "Menampilkan ayat rujukan dari Tinjauan Kitab Asrār al-Takrār, Rujukan Huffaz, serta ayat dengan kemiripan lafaz ≥ 50% (disorot MERAH). Ketuk kartu untuk membuka halamannya.",
             fontSize = 12.sp,
             color = QuranColors.TextSecondary,
             modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)

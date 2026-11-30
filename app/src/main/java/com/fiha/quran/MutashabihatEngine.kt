@@ -543,63 +543,54 @@ object MutashabihatEngine {
 
         // =========================================================================
         // 1. KITAB ASRĀR AL-TAKRĀR FĪ AL-QUR’ĀN (IMAM AL-KIRMĀNĪ — 588 BAB)
-        //    Setiap bab kini memiliki `resolvedVerseKeys` (100% dari 588 bab terpetakan tepat
-        //    ke verseKey "surah:ayah") + pencocokan Rasm Skeleton (Utsmani <-> Imla'i).
+        //    PENTING: Query diperketat agar HANYA mengambil bab (topic_id) yang benar-benar
+        //    berelasi langsung dengan ayat & frasa yang sedang distabilo (`selectedKeys`),
+        //    dan TIDAK menarik bab/topik lain dari halaman atau ayat tetangga di surat yang sama!
         // =========================================================================
         val asrarRawList = ensureAsrarEntries(context)
-        val matchedAsrarEntries = ArrayList<AsrarEntryRaw>()
+        val scoredAsrarEntries = ArrayList<Pair<AsrarEntryRaw, Float>>()
 
         for (entry in asrarRawList) {
+            // Syarat 1: Ayat yang distabilo WAJIB terdaftar di dalam resolvedVerseKeys milik bab ini
             val hasExactVerseKey = selectedKeys.any { it in entry.resolvedVerseKeys }
-            val isMainSurah = entry.surahNumber in selectedSurahs
-            val isRefSurah = !isMainSurah && entry.refs.any { it.surahNumber in selectedSurahs }
+            if (!hasExactVerseKey) continue
 
-            if (hasExactVerseKey) {
-                // Pastikan bagian ayat yang dicoret memang menyentuh frasa yang dibahas di bab ini
-                // (atau jika pengguna mencoret seluruh ayat / >35% frasa)
-                val pSkels = entry.phraseSkeletons
-                val skelMatchCount = lcsMatchedIndices(pSkels, qSkeletons).size
-                val tokMatchCount = lcsMatchedIndices(entry.phraseTokens, qTokens).size
-                val bestMatch = max(skelMatchCount, tokMatchCount)
-                if (wholeVerse || bestMatch >= 1 || pSkels.size <= 2) {
-                    matchedAsrarEntries.add(entry)
-                    continue
+            // Syarat 2: Jika satu ayat panjang dibahas di beberapa bab berbeda (atau ketika pengguna
+            // mencoret potongan kalimat tertentu), pastikan potongan yang distabilo memang beririsan
+            // dengan frasa topik bab tersebut (atau kutipan di ayah_refs pada ayat tersebut).
+            val pSkels = entry.phraseSkeletons
+            val skelMatchCount = lcsMatchedIndices(pSkels, qSkeletons).size
+            val tokMatchCount = lcsMatchedIndices(entry.phraseTokens, qTokens).size
+            var bestOverlap = max(skelMatchCount, tokMatchCount)
+            var refQuoteLen = pSkels.size.coerceAtLeast(1)
+
+            // Cek juga apakah ayat yang dicoret adalah ayat pembanding di refs yang punya kutipan {...} spesifik
+            for (r in entry.refs) {
+                if (r.resolvedKeys.any { it in selfSet }) {
+                    for (qt in r.quotedTokensList) {
+                        val mCnt = lcsMatchedIndices(qt, qTokens).size
+                        if (mCnt > bestOverlap) {
+                            bestOverlap = mCnt
+                            refQuoteLen = qt.size.coerceAtLeast(1)
+                        }
+                    }
                 }
             }
 
-            if (!isMainSurah && !isRefSurah) continue
+            val overlapRatio = bestOverlap.toFloat() / min(qSkeletons.size, refQuoteLen).coerceAtLeast(1)
+            val minNeed = if (refQuoteLen == 1 || qSkeletons.size == 1) 1 else 2
 
-            if (isMainSurah) {
-                val pSkels = entry.phraseSkeletons
-                val minNeed = min(2, pSkels.size)
-                val lcsSkel = lcsMatchedIndices(pSkels, qSkeletons).size
-                val ratioToPhrase = lcsSkel.toFloat() / pSkels.size.coerceAtLeast(1)
-                if (lcsSkel >= minNeed && ratioToPhrase >= 0.50f) {
-                    matchedAsrarEntries.add(entry)
-                }
-            } else {
-                val matchingRefs = entry.refs.filter { it.surahNumber in selectedSurahs }
-                var hit = false
-                for (r in matchingRefs) {
-                    if (r.resolvedKeys.any { it in selfSet }) {
-                        hit = true
-                        break
-                    }
-                    for (qt in r.quotedTokensList) {
-                        val minNeed = min(2, qt.size)
-                        val lcsQ = lcsMatchedIndices(qt, qTokens).size
-                        if (lcsQ >= minNeed && lcsQ.toFloat() / qt.size.coerceAtLeast(1) >= 0.55f) {
-                            hit = true
-                            break
-                        }
-                    }
-                    if (hit) break
-                }
-                if (hit) matchedAsrarEntries.add(entry)
+            if (bestOverlap >= minNeed || (wholeVerse && bestOverlap >= 1)) {
+                scoredAsrarEntries.add(entry to overlapRatio)
             }
         }
 
-        val asrarInsights = matchedAsrarEntries.distinctBy { it.id }.take(3).map { e ->
+        // Urutkan berdasarkan tingkat kecocokan frasa tertinggi, dan batasi pada topik yang paling relevan
+        // dengan coretan saat ini (maksimal 2 bab jika satu frasa memang dibahas di 2 bab beririsan)
+        scoredAsrarEntries.sortByDescending { it.second }
+        val matchedAsrarEntries = scoredAsrarEntries.map { it.first }.distinctBy { it.id }.take(2)
+
+        val asrarInsights = matchedAsrarEntries.map { e ->
             AsrarAlTakrarInsight(
                 id = e.id,
                 surahNumber = e.surahNumber,
@@ -614,9 +605,9 @@ object MutashabihatEngine {
         val matches = ArrayList<Match>()
         val addedKeys = HashSet<String>()
 
-        // Tambahkan semua ayat pasangan/pembanding dari bab Asrar al-Takrar yang cocok
-        for (entry in matchedAsrarEntries.take(3)) {
-            // a) Pasangan dari setiap ayah_ref yang sudah ter-resolve ke verseKey pasti
+        // Hanya ambil ayat-ayat yang berelasi langsung di dalam topic_id (matchedAsrarEntries) yang terpilih!
+        for (entry in matchedAsrarEntries) {
+            // a) Pasangan dari setiap ayah_ref milik topic_id ini yang sudah ter-resolve ke verseKey pasti
             for (ref in entry.refs) {
                 val refNoteClean = ref.note.takeIf {
                     it.isNotBlank() &&
@@ -624,17 +615,7 @@ object MutashabihatEngine {
                         !it.contains("surah utama") &&
                         !it.contains("ayat utama")
                 }
-                val candidateVks = if (ref.resolvedKeys.isNotEmpty()) {
-                    ref.resolvedKeys
-                } else {
-                    val searchQuotes = if (ref.quotedTokensList.isNotEmpty()) {
-                        ref.quotedTokensList
-                    } else {
-                        listOf(entry.phraseTokens)
-                    }
-                    listOfNotNull(resolveVerseInSurah(idx, ref.surahNumber, ref.ayah, searchQuotes, qTokens)?.key)
-                }
-                for (vk in candidateVks) {
+                for (vk in ref.resolvedKeys) {
                     if (vk in selfSet || !addedKeys.add(vk)) continue
                     val vi = idx.byKey[vk] ?: continue
                     val v = idx.verses[vi]
@@ -649,13 +630,13 @@ object MutashabihatEngine {
                             score = sc,
                             isCuratedHuffaz = false,
                             isAsrarAlTakrar = true,
-                            asrarNoteAr = refNoteClean ?: "سورة ${ref.surahNameAr}: {${entry.phraseAr}}",
+                            asrarNoteAr = "Bab #${entry.id} • " + (refNoteClean ?: "سورة ${ref.surahNameAr}: {${entry.phraseAr}}"),
                             words = v.words.mapIndexed { i, w -> CandidateWord(w, i in matchedIdx) }
                         )
                     )
                 }
             }
-            // b) Semua verseKey lain di resolvedVerseKeys bab ini (misal ayat utama bab ketika pengguna sedang di surat pembanding)
+            // b) Ayat utama milik topic_id ini (jika pengguna saat ini sedang berada di ayat pembanding)
             for (vk in entry.resolvedVerseKeys) {
                 if (vk in selfSet || !addedKeys.add(vk)) continue
                 val vi = idx.byKey[vk] ?: continue
@@ -671,7 +652,7 @@ object MutashabihatEngine {
                         score = sc,
                         isCuratedHuffaz = false,
                         isAsrarAlTakrar = true,
-                        asrarNoteAr = "الموضع المقابل في سورة ${entry.surahNameAr}: {${entry.phraseAr}}",
+                        asrarNoteAr = "Bab #${entry.id} • الموضع المقابل في سورة ${entry.surahNameAr}: {${entry.phraseAr}}",
                         words = v.words.mapIndexed { i, w -> CandidateWord(w, i in matchedIdx) }
                     )
                 )
