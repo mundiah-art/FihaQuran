@@ -131,45 +131,61 @@ fun InteractivePageCurlReader(
                     val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
                     lastNanos = nanos
 
-                    val target = if (isScrubbing) {
-                        scrubTargetPageFloat
+                    // Baik saat slider masih ditahan maupun sudah dilepas, ketika jari melambat/berhenti
+                    // kita biarkan kertas mendarat lembut ke halaman bulat terdekat (tanpa menggantung/bergetar di tengah!)
+                    val nearestIntTarget = scrubTargetPageFloat.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES).toFloat()
+                    val rawDiffToFinger = scrubTargetPageFloat - riffleVisualPage
+                    val instFingerSpeed = abs(rawDiffToFinger) / dt
+
+                    // Jika jari di slider sedang berhenti atau bergerak sangat pelan, tarik lembut menuju
+                    // halaman bulat terdekat agar kertas jatuh menutup rata dan tidak pernah bergetar!
+                    val target = if (!isScrubbing || instFingerSpeed < 1.35f) {
+                        nearestIntTarget
                     } else {
-                        scrubTargetPageFloat.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES).toFloat()
+                        scrubTargetPageFloat
                     }
                     val diff = target - riffleVisualPage
 
-                    // Inersia lembaran kertas: mengejar target slider dengan redaman berbobot
-                    val stiffness = if (isScrubbing) 15f else 19f
-                    val step = diff * (stiffness * dt).coerceAtMost(0.82f)
+                    // Inersia lembaran kertas: mengejar target dengan redaman mulus bebas osilasi
+                    val stiffness = if (isScrubbing) 14f else 17f
+                    val step = diff * (stiffness * dt).coerceAtMost(0.75f)
                     riffleVisualPage += step
                     val instVel = step / dt
-                    riffleVelocity = riffleVelocity * 0.72f + instVel * 0.28f
+                    riffleVelocity = riffleVelocity * 0.78f + instVel * 0.22f
 
-                    if (abs(riffleVelocity) > 0.18f) {
-                        riffleLastDir = if (riffleVelocity >= 0f) +1 else -1
-                    } else if (abs(diff) > 0.02f) {
-                        riffleLastDir = if (diff >= 0f) +1 else -1
+                    // Hysteresis arah yang kuat agar arah lipatan kertas tidak pernah bolak-balik (bergetar)
+                    if (riffleVelocity > 0.45f) {
+                        riffleLastDir = +1
+                    } else if (riffleVelocity < -0.45f) {
+                        riffleLastDir = -1
+                    } else if (diff > 0.12f) {
+                        riffleLastDir = +1
+                    } else if (diff < -0.12f) {
+                        riffleLastDir = -1
                     }
 
-                    // Saat jari bergerak di slider, kertas terangkat; saat jari berhenti (baik masih menahan
-                    // slider maupun sudah dilepas), kertas perlahan jatuh menutup (gravity drop)
-                    val speedNorm = (abs(riffleVelocity) / 6.5f).coerceIn(0f, 1f)
-                    val distNorm = (abs(diff) * 2.4f).coerceIn(0f, 1f)
+                    // Tinggi angkatan kertas (riffleSettleLift) murni didorong oleh kecepatan aktual & jarak ke halaman bulat
+                    val speedNorm = ((abs(riffleVelocity) - 0.15f).coerceAtLeast(0f) / 6.0f).coerceIn(0f, 1f)
+                    val distToNearestInt = abs(nearestIntTarget - riffleVisualPage)
+                    val distNorm = (distToNearestInt * 2.1f).coerceIn(0f, 1f)
                     val desiredLift = maxOf(speedNorm, distNorm)
 
                     riffleSettleLift = if (desiredLift > riffleSettleLift) {
-                        (riffleSettleLift + (desiredLift - riffleSettleLift) * (20f * dt).coerceAtMost(1f)).coerceIn(0f, 1f)
+                        (riffleSettleLift + (desiredLift - riffleSettleLift) * (16f * dt).coerceAtMost(1f)).coerceIn(0f, 1f)
                     } else {
-                        // Gravitasi kertas jatuh dengan lembut saat gerakan berhenti
-                        (riffleSettleLift - dt * 3.1f).coerceAtLeast(0f)
+                        // Gravitasi kertas jatuh menutup dengan sangat halus (exponential + linear soft landing)
+                        val decay = riffleSettleLift * (1f - (10f * dt).coerceAtMost(0.45f)) - dt * 0.85f
+                        decay.coerceAtLeast(0f)
                     }
 
-                    keepGoing = isScrubbing || abs(diff) > 0.008f || riffleSettleLift > 0.01f
+                    keepGoing = abs(diff) > 0.003f || riffleSettleLift > 0.004f
                     if (!keepGoing) {
-                        riffleVisualPage = target
+                        riffleVisualPage = nearestIntTarget
                         riffleVelocity = 0f
                         riffleSettleLift = 0f
-                        isRiffleActive = false
+                        if (!isScrubbing) {
+                            isRiffleActive = false
+                        }
                     }
                 }
                 if (!keepGoing) break
@@ -265,18 +281,18 @@ fun InteractivePageCurlReader(
         val clipUnderPath = remember { Path() }
         val clipBacksidePath = remember { Path() }
 
-        // Helper untuk menghitung Rect gambar halaman saat ini (memperhitungkan zoom/pan)
+        // Helper untuk menghitung Rect gambar halaman saat ini (memperhitungkan zoom/pan).
+        // Halaman mushaf dipusatkan secara vertikal 100% penuh di tengah layar (persis aplikasi Quran asli)
+        // tanpa didorong naik ke atas oleh badge nomor halaman!
         fun computePageRect(): Rect {
             val bmp = currBitmap
             val bw = (bmp?.width ?: 1024).toFloat().coerceAtLeast(1f)
             val bh = (bmp?.height ?: 1656).toFloat().coerceAtLeast(1f)
-            val footerReserve = 34f * density
-            val availH = (h - footerReserve).coerceAtLeast(1f)
-            val scale = min(w / bw, availH / bh)
+            val scale = min(w / bw, h / bh)
             val dw = (bw * scale).roundToInt()
             val dh = (bh * scale).roundToInt()
             val left = ((w - dw) * 0.5f).roundToInt()
-            val top = ((availH - dh) * 0.5f).roundToInt()
+            val top = ((h - dh) * 0.5f).roundToInt()
             return Rect(left, top, left + dw, top + dh)
         }
 
@@ -461,42 +477,39 @@ fun InteractivePageCurlReader(
                             if (!isDraggingCurl && !isPinching) {
                                 val dist = hypot(totalDx, totalDy)
                                 if (dist > touchSlop) {
+                                    // Jika pengguna menggeser di area tengah halaman (25%..75% tinggi layar),
+                                    // gunakan titik tengah tepi kertas (bukan memaksa pojok atas/bawah!)
+                                    // sehingga kertas terlipat mendatar secara lurus & natural dari tengah.
+                                    val isMiddleGrab = downPos.y in (h * 0.25f)..(h * 0.75f)
+                                    val cornerY = when {
+                                        downPos.y < h * 0.25f -> 0f
+                                        downPos.y > h * 0.75f -> h
+                                        else -> downPos.y
+                                    }
                                     if (totalDx > 0f && currentPage < QuranData.TOTAL_PAGES) {
                                         curlDirection = +1
-                                        val cornerY = when {
-                                            downPos.y < h * 0.35f -> 0f
-                                            downPos.y > h * 0.65f -> h
-                                            totalDy < -12f -> h
-                                            totalDy > 12f -> 0f
-                                            else -> h * 0.85f
-                                        }
                                         originCorner = Offset(0f, cornerY)
                                         val initPt = computeWeightedManualCurlPoint(
                                             raw = change.position,
                                             origin = originCorner,
                                             dir = +1,
                                             w = w,
-                                            h = h
+                                            h = h,
+                                            isMiddleGrab = isMiddleGrab
                                         )
                                         touchPoint = initPt
                                         isDraggingCurl = true
                                         change.consume()
                                     } else if (totalDx < 0f && currentPage > 1) {
                                         curlDirection = -1
-                                        val cornerY = when {
-                                            downPos.y < h * 0.35f -> 0f
-                                            downPos.y > h * 0.65f -> h
-                                            totalDy < -12f -> h
-                                            totalDy > 12f -> 0f
-                                            else -> h * 0.85f
-                                        }
                                         originCorner = Offset(w, cornerY)
                                         val initPt = computeWeightedManualCurlPoint(
                                             raw = change.position,
                                             origin = originCorner,
                                             dir = -1,
                                             w = w,
-                                            h = h
+                                            h = h,
+                                            isMiddleGrab = isMiddleGrab
                                         )
                                         touchPoint = initPt
                                         isDraggingCurl = true
@@ -504,12 +517,14 @@ fun InteractivePageCurlReader(
                                     }
                                 }
                             } else if (isDraggingCurl) {
+                                val isMiddleGrab = originCorner.y in (h * 0.20f)..(h * 0.80f)
                                 val targetWeighted = computeWeightedManualCurlPoint(
                                     raw = change.position,
                                     origin = originCorner,
                                     dir = curlDirection,
                                     w = w,
-                                    h = h
+                                    h = h,
+                                    isMiddleGrab = isMiddleGrab
                                 )
                                 // Redaman mikro (tactile paper inertia): kertas mengejar posisi jari dengan
                                 // kelenturan halus sehingga tidak kaku seperti plastik/penggaris
@@ -535,29 +550,38 @@ fun InteractivePageCurlReader(
                             val vx = velocityTracker.calculateVelocity().x
                             val startPt = touchPoint
                             val dir = curlDirection
+                            val isMiddleGrab = originCorner.y in (h * 0.20f)..(h * 0.80f)
                             val completeFlip = if (dir == +1) {
                                 startPt.x > w * 0.36f || vx > 400f
                             } else {
                                 startPt.x < w * 0.64f || vx < -400f
                             }
 
+                            // Target akhir diperluas sedikit melewati tepi luar (w * 2.15f / -w * 1.15f)
+                            // agar lipatan, bayangan, dan garis tepi kertas benar-benar meluncur keluar layar
+                            // 100% mulus sebelum state halaman berpindah (tidak ada efek "klik"/snap mendadak!)
                             val targetPt = if (completeFlip) {
                                 if (dir == +1) {
-                                    Offset(w * 2.02f, originCorner.y)
+                                    Offset(w * 2.15f, originCorner.y)
                                 } else {
-                                    Offset(-w * 1.02f, originCorner.y)
+                                    Offset(-w * 1.15f, originCorner.y)
                                 }
                             } else {
                                 if (dir == +1) {
-                                    Offset(0.5f, originCorner.y)
+                                    Offset(0.1f, originCorner.y)
                                 } else {
-                                    Offset(w - 0.5f, originCorner.y)
+                                    Offset(w - 0.1f, originCorner.y)
                                 }
                             }
 
-                            // Busur jatuh gravitasi saat kertas dilepas: kertas agak melengkung & turun
-                            // karena beratnya sendiri sebelum mendarat rata di permukaan mushaf
-                            val gravityDropArc = if (completeFlip) h * 0.065f else h * 0.035f
+                            // Busur jatuh gravitasi hanya untuk tarikan pojok (kalau tarikan tengah tetap lurus)
+                            val gravityDropArc = if (isMiddleGrab) {
+                                0f
+                            } else if (completeFlip) {
+                                h * 0.055f
+                            } else {
+                                h * 0.025f
+                            }
 
                             isAnimatingRelease = true
                             scope.launch {
@@ -565,12 +589,12 @@ fun InteractivePageCurlReader(
                                 animProgress.animateTo(
                                     targetValue = 1f,
                                     animationSpec = tween(
-                                        durationMillis = if (completeFlip) 430 else 310,
-                                        easing = CubicBezierEasing(0.16f, 0.84f, 0.26f, 1f)
+                                        durationMillis = if (completeFlip) 440 else 320,
+                                        easing = CubicBezierEasing(0.22f, 0.94f, 0.32f, 1f)
                                     )
                                 ) {
                                     val t = value
-                                    val parabolicSag = sin(t * Math.PI.toFloat()) * gravityDropArc
+                                    val parabolicSag = sin(t * Math.PI.toFloat()) * (1f - t) * gravityDropArc
                                     touchPoint = Offset(
                                         x = startPt.x + (targetPt.x - startPt.x) * t,
                                         y = startPt.y + (targetPt.y - startPt.y) * t + parabolicSag
@@ -788,13 +812,20 @@ fun InteractivePageCurlReader(
                 drawFooter = true
             )
 
+            // Alpha bayangan & garis lipatan memudar lembut (fade-out) saat kertas hampir menempel rata
+            // di awal atau akhir halaman, sehingga tidak ada efek "klik" / garis hilang mendadak!
+            val startFade = ((dist - 2f * density) / (45f * density)).coerceIn(0f, 1f)
+            val endEdgeDist = if (effectiveDir >= 0) (w - mx) else mx
+            val endFade = (endEdgeDist / (55f * density)).coerceIn(0f, 1f)
+            val edgeSoftAlpha = min(startFade, endFade)
+
             val dropShadowWidth = (dist * 0.28f).coerceIn(18f * density, 75f * density)
             shadowPaint.shader = LinearGradient(
                 mx, my,
                 mx + ux * dropShadowWidth, my + uy * dropShadowWidth,
                 intArrayOf(
-                    android.graphics.Color.argb(135, 0, 0, 0),
-                    android.graphics.Color.argb(55, 0, 0, 0),
+                    android.graphics.Color.argb((135 * edgeSoftAlpha).roundToInt(), 0, 0, 0),
+                    android.graphics.Color.argb((55 * edgeSoftAlpha).roundToInt(), 0, 0, 0),
                     android.graphics.Color.argb(0, 0, 0, 0)
                 ),
                 floatArrayOf(0f, 0.45f, 1f),
@@ -862,17 +893,17 @@ fun InteractivePageCurlReader(
                 mx - ux * rollShadeWidth, my - uy * rollShadeWidth,
                 if (nightMode) {
                     intArrayOf(
-                        android.graphics.Color.argb(120, 0, 0, 0),
-                        android.graphics.Color.argb(25, 255, 255, 255),
+                        android.graphics.Color.argb((120 * edgeSoftAlpha).roundToInt(), 0, 0, 0),
+                        android.graphics.Color.argb((25 * edgeSoftAlpha).roundToInt(), 255, 255, 255),
                         android.graphics.Color.argb(0, 0, 0, 0),
-                        android.graphics.Color.argb(95, 0, 0, 0)
+                        android.graphics.Color.argb((95 * edgeSoftAlpha).roundToInt(), 0, 0, 0)
                     )
                 } else {
                     intArrayOf(
-                        android.graphics.Color.argb(75, 0, 0, 0),
-                        android.graphics.Color.argb(65, 255, 255, 255),
+                        android.graphics.Color.argb((75 * edgeSoftAlpha).roundToInt(), 0, 0, 0),
+                        android.graphics.Color.argb((65 * edgeSoftAlpha).roundToInt(), 255, 255, 255),
                         android.graphics.Color.argb(0, 0, 0, 0),
-                        android.graphics.Color.argb(55, 0, 0, 0)
+                        android.graphics.Color.argb((55 * edgeSoftAlpha).roundToInt(), 0, 0, 0)
                     )
                 },
                 floatArrayOf(0f, 0.18f, 0.72f, 1f),
@@ -881,9 +912,9 @@ fun InteractivePageCurlReader(
             canvas.drawRect(0f, 0f, w, h, shadowPaint)
 
             creaseLinePaint.color = if (nightMode) {
-                android.graphics.Color.argb(90, 255, 255, 255)
+                android.graphics.Color.argb((90 * edgeSoftAlpha).roundToInt(), 255, 255, 255)
             } else {
-                android.graphics.Color.argb(95, 120, 110, 95)
+                android.graphics.Color.argb((95 * edgeSoftAlpha).roundToInt(), 120, 110, 95)
             }
             canvas.drawPath(clipBacksidePath.asAndroidPath(), creaseLinePaint)
             canvas.restore()
@@ -895,9 +926,9 @@ fun InteractivePageCurlReader(
                 mx + tangentX, my + tangentY,
                 creaseLinePaint.apply {
                     color = if (nightMode) {
-                        android.graphics.Color.argb(110, 90, 90, 90)
+                        android.graphics.Color.argb((110 * edgeSoftAlpha).roundToInt(), 90, 90, 90)
                     } else {
-                        android.graphics.Color.argb(120, 175, 165, 148)
+                        android.graphics.Color.argb((120 * edgeSoftAlpha).roundToInt(), 175, 165, 148)
                     }
                 }
             )
@@ -932,16 +963,42 @@ fun InteractivePageCurlReader(
  * Menghitung posisi sudut kertas yang sedang ditarik secara manual dengan efek bobot kertas Mushaf (QPP):
  * 1. Tegangan angkat awal (*initial peel tension*): di 0..50% tarikan pertama kertas terasa agak berat
  *    dan padat, lalu mengayun lancar setelah melewati punggung tengah halaman.
- * 2. Lengkungan gravitasi (*gravity paper sag*): saat kertas diangkat ke tengah, ujung kertas sedikit
- *    melengkung turun karena bobot kertas itu sendiri.
+ * 2. Jika ditarik dari area tengah halaman ([isMiddleGrab] = true), kertas terlipat mendatar secara lurus
+ *    (garis lipatan tegak/sedikit miring halus mengikuti ayunan vertikal jari) tanpa memaksa pojok atas/bawah!
+ * 3. Jika ditarik dari pojok atas/bawah ([isMiddleGrab] = false), kertas melengkung diagonal dari pojok tersebut.
  */
 private fun computeWeightedManualCurlPoint(
     raw: Offset,
     origin: Offset,
     dir: Int,
     w: Float,
-    h: Float
+    h: Float,
+    isMiddleGrab: Boolean
 ): Offset {
+    if (isMiddleGrab) {
+        return if (dir == +1) {
+            val rawSpan = (raw.x / w).coerceIn(0.004f, 1.95f)
+            val weightedX = if (rawSpan < 1f) {
+                w * rawSpan.pow(1.18f)
+            } else {
+                raw.x
+            }
+            // Saat menarik dari tengah, izinkan sedikit kemiringan vertikal yang sangat lembut (0.18x)
+            // agar lipatan kertas terasa organik namun tetap dominan membalik lurus dari tengah
+            val gentleTiltY = origin.y + (raw.y - origin.y) * 0.18f
+            Offset(weightedX.coerceIn(4f, w * 2.0f), gentleTiltY.coerceIn(h * 0.1f, h * 0.9f))
+        } else {
+            val rawSpan = ((w - raw.x) / w).coerceIn(0.004f, 1.95f)
+            val weightedX = if (rawSpan < 1f) {
+                w - w * rawSpan.pow(1.18f)
+            } else {
+                raw.x
+            }
+            val gentleTiltY = origin.y + (raw.y - origin.y) * 0.18f
+            Offset(weightedX.coerceIn(-w * 1.0f, w - 4f), gentleTiltY.coerceIn(h * 0.1f, h * 0.9f))
+        }
+    }
+
     return if (dir == +1) {
         val rawSpan = (raw.x / w).coerceIn(0.004f, 1.85f)
         val weightedX = if (rawSpan < 1f) {
@@ -950,7 +1007,7 @@ private fun computeWeightedManualCurlPoint(
             raw.x
         }
         val progress = (weightedX / w).coerceIn(0f, 1f)
-        val gravitySag = sin(progress * Math.PI.toFloat()) * h * 0.042f
+        val gravitySag = sin(progress * Math.PI.toFloat()) * h * 0.036f
         val dampedY = origin.y + (raw.y - origin.y) * 0.86f + gravitySag
         constrainCurlPoint(
             touch = Offset(weightedX.coerceAtLeast(4f), dampedY),
@@ -966,7 +1023,7 @@ private fun computeWeightedManualCurlPoint(
             raw.x
         }
         val progress = ((w - weightedX) / w).coerceIn(0f, 1f)
-        val gravitySag = sin(progress * Math.PI.toFloat()) * h * 0.042f
+        val gravitySag = sin(progress * Math.PI.toFloat()) * h * 0.036f
         val dampedY = origin.y + (raw.y - origin.y) * 0.86f + gravitySag
         constrainCurlPoint(
             touch = Offset(weightedX.coerceAtMost(w - 4f), dampedY),
@@ -1132,13 +1189,11 @@ internal fun drawPageWithArabicFooter(
     if (bmp != null) {
         val bw = bmp.width.toFloat().coerceAtLeast(1f)
         val bh = bmp.height.toFloat().coerceAtLeast(1f)
-        val footerReserve = 34f * density
-        val availH = (h - footerReserve).coerceAtLeast(1f)
-        val scale = min(w / bw, availH / bh)
+        val scale = min(w / bw, h / bh)
         val dw = (bw * scale).roundToInt()
         val dh = (bh * scale).roundToInt()
         val left = ((w - dw) * 0.5f).roundToInt()
-        val top = ((availH - dh) * 0.5f).roundToInt()
+        val top = ((h - dh) * 0.5f).roundToInt()
         dstRect.set(left, top, left + dw, top + dh)
         canvas.drawBitmap(bmp, null, dstRect, pagePaint)
 
@@ -1182,11 +1237,11 @@ internal fun drawPageWithArabicFooter(
         }
 
         val textWidth = mainTextPaint.measureText(labelText)
-        val padH = 14f * density
+        val padH = 13f * density
         val pillW = textWidth + padH * 2f
-        val pillH = 24f * density
+        val pillH = 22f * density
         val centerX = w * 0.5f
-        val bottomY = h - 10f * density
+        val bottomY = h - 7f * density
         val topY = bottomY - pillH
 
         pillRect.set(centerX - pillW * 0.5f, topY, centerX + pillW * 0.5f, bottomY)

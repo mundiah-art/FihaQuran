@@ -971,17 +971,16 @@ private fun MushafPageView(
         val w = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val h = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
+        // Halaman mushaf dipusatkan secara vertikal 100% penuh di tengah layar (persis aplikasi Quran asli)
         fun computePageRect(): Rect {
             val bmp = bitmap
             val bw = (bmp?.width ?: 1024).toFloat().coerceAtLeast(1f)
             val bh = (bmp?.height ?: 1656).toFloat().coerceAtLeast(1f)
-            val footerReserve = 34f * density
-            val availH = (h - footerReserve).coerceAtLeast(1f)
-            val s = min(w / bw, availH / bh)
+            val s = min(w / bw, h / bh)
             val dw = (bw * s).roundToInt()
             val dh = (bh * s).roundToInt()
             val left = ((w - dw) * 0.5f).roundToInt()
-            val top = ((availH - dh) * 0.5f).roundToInt()
+            val top = ((h - dh) * 0.5f).roundToInt()
             return Rect(left, top, left + dw, top + dh)
         }
 
@@ -1002,9 +1001,7 @@ private fun MushafPageView(
                     contentDescription = "Halaman $pageNumber",
                     contentScale = ContentScale.Fit,
                     colorFilter = if (nightMode) ColorFilter.colorMatrix(InvertColorMatrix) else null,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(bottom = 34.dp)
+                    modifier = Modifier.fillMaxSize()
                 )
 
                 val allStrokes = if (livePreviewStroke != null) strokes + livePreviewStroke!! else strokes
@@ -1119,7 +1116,7 @@ private fun MushafPageView(
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 10.dp)
+                .padding(bottom = 7.dp)
                 .background(
                     color = if (nightMode) Color(0xD71C1C1E) else Color(0xE6F4EEDF),
                     shape = RoundedCornerShape(12.dp)
@@ -1129,7 +1126,7 @@ private fun MushafPageView(
                     color = if (nightMode) Color(0x6EBEAF8C) else Color(0x8CAF9E7D),
                     shape = RoundedCornerShape(12.dp)
                 )
-                .padding(horizontal = 14.dp, vertical = 3.dp)
+                .padding(horizontal = 13.dp, vertical = 2.dp)
         ) {
             Text(
                 text = arabicFooter,
