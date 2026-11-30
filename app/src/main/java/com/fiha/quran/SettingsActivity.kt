@@ -696,6 +696,10 @@ private fun FullScreenSettingsView(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         LicenseItem(
+                            title = "Kitab Asrār al-Takrār fī al-Qur’ān (Al-Burhān fī Tawjīh Mutasyābih al-Qur’ān)",
+                            detail = "Karya Imam Abu al-Qasim Mahmud bin Hamzah al-Kirmani (w. ~505 H) • Tahqiq: 'Abd al-Qadir Ahmad 'Ata (588 bab rahasia perbedaan lafaz mutasyabihat)."
+                        )
+                        LicenseItem(
                             title = "Quran Mutashabihat Data",
                             detail = "Karya Qari Idrees Al-Asim & Waqar144 (github.com/Waqar144/Quran_Mutashabihat_Data) • Lisensi: CC0 1.0 Universal (Public Domain)."
                         )

@@ -3,6 +3,7 @@ package com.fiha.quran
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import kotlin.math.max
 import kotlin.math.min
 
@@ -30,12 +31,22 @@ object ArabicText {
 
 /**
  * Mesin Hybrid Pencari Ayat Mirip (Mutasyabihat):
- * 1. Rujukan Kitab Huffaz (`assets/mutashabiha_data.json` dari Waqar144 / Qari Idrees Al-Asim, CC0 1.0):
+ * 1. Kitab Klasik *Asrār al-Takrār fī al-Qur’ān / Al-Burhān fī Tawjīh Mutasyābih al-Qur’ān*
+ *    karya Imam Mahmūd bin Hamzah al-Kirmānī (w. ~505 H) (`assets/asrar_al_takrar.json` /
+ *    `/sdcard/FihaQuran/asrar-al-takrar-mutashabihat.json`, 588 bab):
+ *    Menampilkan rahasia/alasan tata bahasa & makna (*tawjīh*) mengapa suatu ayat memakai tambahan
+ *    huruf (*ziyādah*), pengurangan (*nuqṣān*), pergantian kata (*ibdāl*), pendahuluan (*taqdīm*),
+ *    atau pengulangan (*takrār*), sekaligus mencari ayat-ayat pembandingnya.
+ * 2. Rujukan Kitab Huffaz (`assets/mutashabiha_data.json` dari Waqar144 / Qari Idrees Al-Asim, CC0 1.0):
  *    Menampilkan pasangan ayat yang paling sering mengecoh para penghafal Al-Qur'an.
- * 2. Pencocokan Frasa 3-Kata & Longest Common Subsequence (LCS) atas seluruh 6.236 ayat Al-Qur'an:
- *    Menemukan kemiripan spesifik pada potongan kalimat yang digaris stabilo dan menyorot kata-kata yang SAMA.
+ * 3. Pencocokan Frasa 3-Kata & Longest Common Subsequence (LCS) atas seluruh 6.236 ayat Al-Qur'an
+ *    dengan ambang batas ketat **≥ 50% (`0.50f`)**:
+ *    Hanya menampilkan ayat-ayat yang benar-benar memiliki kemiripan tinggi (≥ 50%) dengan bagian yang distabilo.
  */
 object MutashabihatEngine {
+
+    /** Ambang batas minimal kemiripan untuk pencocokan matematis murni (50%). */
+    private const val MIN_MATH_SIMILARITY = 0.50f
 
     class VerseEntry(
         val key: String,
@@ -52,7 +63,19 @@ object MutashabihatEngine {
         val verse: VerseEntry,
         val score: Float,
         val isCuratedHuffaz: Boolean,
+        val isAsrarAlTakrar: Boolean = false,
+        val asrarNoteAr: String? = null,
         val words: List<CandidateWord>
+    )
+
+    class AsrarAlTakrarInsight(
+        val id: Int,
+        val surahNumber: Int,
+        val surahNameAr: String,
+        val phraseAr: String,
+        val differenceType: String,
+        val differenceLabelId: String,
+        val explanationAr: String
     )
 
     class Result(
@@ -60,12 +83,33 @@ object MutashabihatEngine {
         val queryWords: List<String>,
         val lines: List<Int>,
         val usedWholeVerse: Boolean,
+        val asrarInsights: List<AsrarAlTakrarInsight>,
         val matches: List<Match>
+    )
+
+    private class AsrarRefRaw(
+        val surahNumber: Int,
+        val surahNameAr: String,
+        val ayah: Int?,
+        val note: String,
+        val quotedTokensList: List<List<String>>
+    )
+
+    private class AsrarEntryRaw(
+        val id: Int,
+        val surahNumber: Int,
+        val surahNameAr: String,
+        val phraseAr: String,
+        val phraseTokens: List<String>,
+        val differenceType: String,
+        val explanationAr: String,
+        val refs: List<AsrarRefRaw>
     )
 
     private class Index(
         val verses: List<VerseEntry>,
         val byKey: HashMap<String, Int>,
+        val bySurah: HashMap<Int, IntArray>,
         val trigrams: HashMap<String, IntArray>,
         val bigrams: HashMap<String, IntArray>
     )
@@ -76,6 +120,12 @@ object MutashabihatEngine {
     /** Peta dari verseKey ("2:2") -> daftar verseKey pasangannya menurut dataset Waqar144/Qari Idrees Al-Asim. */
     @Volatile
     private var curatedMap: Map<String, Set<String>>? = null
+
+    /** Daftar 588 bab dari Kitab Asrar al-Takrar karya Imam al-Kirmani. */
+    @Volatile
+    private var asrarEntries: List<AsrarEntryRaw>? = null
+
+    private val braceQuoteRegex = Regex("\\{([^}]+)\\}")
 
     private val surahAyahOffsets: IntArray by lazy {
         val offsets = IntArray(QuranData.SURAHS.size)
@@ -162,6 +212,111 @@ object MutashabihatEngine {
         }
     }
 
+    private fun tokenizeArabicPhrase(phrase: String): List<String> {
+        return phrase.trim()
+            .split(Regex("\\s+"))
+            .mapNotNull { w ->
+                val norm = ArabicText.normalize(w).replace(Regex("[^\\u0621-\\u064A]"), "")
+                norm.ifEmpty { null }
+            }
+    }
+
+    private fun differenceTypeToIndonesianLabel(type: String): String {
+        return when (type.lowercase()) {
+            "ziyadah" -> "Ziyādah (Tambahan Huruf / Lafaz)"
+            "nuqsan" -> "Nuqṣān (Pengurangan Lafaz)"
+            "ibdal" -> "Ibdāl (Pergantian Kata)"
+            "ibdal_harf" -> "Ibdāl Ḥarf (Pergantian Huruf)"
+            "taqdim" -> "Taqdīm (Pendahuluan Kata)"
+            "ta'khir" -> "Ta’khīr (Pengakhiran Kata)"
+            "takrar" -> "Takrār (Pengulangan Lafaz)"
+            "gabungan" -> "Gabungan (Ziyādah / Ibdāl / Takrār)"
+            else -> "Tawjīh Mutasyābihāt (Rahasia Perbedaan Lafaz)"
+        }
+    }
+
+    /**
+     * Memuat 588 bab Kitab *Asrār al-Takrār fī al-Qur’ān* (Imam al-Kirmānī):
+     * - Prioritas 1: File eksternal `/sdcard/FihaQuran/asrar-al-takrar-mutashabihat.json` (jika pengguna menaruh update di sana)
+     * - Prioritas 2: Bundel internal `assets/asrar_al_takrar.json`
+     */
+    @Synchronized
+    private fun ensureAsrarEntries(context: Context?): List<AsrarEntryRaw> {
+        asrarEntries?.let { return it }
+        val extFile = File(Storage.root, "asrar-al-takrar-mutashabihat.json")
+        val jsonText = try {
+            if (extFile.exists() && extFile.length() > 1024) {
+                extFile.readText()
+            } else {
+                context?.assets?.open("asrar_al_takrar.json")?.bufferedReader()?.use { it.readText() }
+            }
+        } catch (_: Throwable) {
+            null
+        } ?: return emptyList()
+
+        val list = ArrayList<AsrarEntryRaw>(600)
+        try {
+            val root = JSONObject(jsonText)
+            val arr = root.optJSONArray("entries") ?: return emptyList()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optInt("id", i + 1)
+                val surahNum = obj.optInt("surah_number", 0)
+                if (surahNum !in 1..114) continue
+                val surahNameAr = obj.optString("surah_name_ar", "")
+                val phraseAr = obj.optString("phrase_ar", obj.optString("phrase_ar_clean", ""))
+                val phraseClean = obj.optString("phrase_ar_clean", phraseAr)
+                val phraseTokens = tokenizeArabicPhrase(phraseClean)
+                if (phraseTokens.isEmpty()) continue
+                val diffType = obj.optString("difference_type", "tidak_disebutkan")
+                val explanationAr = obj.optString("explanation_ar", "")
+                if (explanationAr.isBlank()) continue
+
+                val refsArr = obj.optJSONArray("ayah_refs")
+                val refs = ArrayList<AsrarRefRaw>(refsArr?.length() ?: 0)
+                if (refsArr != null) {
+                    for (j in 0 until refsArr.length()) {
+                        val rObj = refsArr.optJSONObject(j) ?: continue
+                        val rSurah = rObj.optInt("surah_number", 0)
+                        if (rSurah !in 1..114) continue
+                        val rSurahAr = rObj.optString("surah_name_ar", "")
+                        val rAyah = if (rObj.isNull("ayah")) null else rObj.optInt("ayah", -1).takeIf { it > 0 }
+                        val rNote = rObj.optString("note", "")
+                        val quotes = braceQuoteRegex.findAll(rNote)
+                            .map { tokenizeArabicPhrase(it.groupValues[1]) }
+                            .filter { it.isNotEmpty() }
+                            .toList()
+                        refs.add(
+                            AsrarRefRaw(
+                                surahNumber = rSurah,
+                                surahNameAr = rSurahAr,
+                                ayah = rAyah,
+                                note = rNote,
+                                quotedTokensList = quotes
+                            )
+                        )
+                    }
+                }
+
+                list.add(
+                    AsrarEntryRaw(
+                        id = id,
+                        surahNumber = surahNum,
+                        surahNameAr = surahNameAr,
+                        phraseAr = phraseAr,
+                        phraseTokens = phraseTokens,
+                        differenceType = diffType,
+                        explanationAr = explanationAr,
+                        refs = refs
+                    )
+                )
+            }
+        } catch (_: Throwable) {
+        }
+        asrarEntries = list
+        return list
+    }
+
     @Synchronized
     fun invalidate() {
         index = null
@@ -190,6 +345,7 @@ object MutashabihatEngine {
 
         val verses = ArrayList<VerseEntry>(order.size)
         val byKey = HashMap<String, Int>(order.size * 2)
+        val bySurahLists = HashMap<Int, ArrayList<Int>>(128)
         val trigramMap = HashMap<String, ArrayList<Int>>()
         val bigramMap = HashMap<String, ArrayList<Int>>()
         for (key in order) {
@@ -199,9 +355,10 @@ object MutashabihatEngine {
                 if (n.isEmpty()) w else n
             }
             val parts = key.split(":")
+            val surahNum = parts[0].toInt()
             val entry = VerseEntry(
                 key = key,
-                surah = parts[0].toInt(),
+                surah = surahNum,
                 ayah = parts[1].toInt(),
                 page = pageByKey[key] ?: 1,
                 words = ws,
@@ -210,6 +367,7 @@ object MutashabihatEngine {
             val idx = verses.size
             verses.add(entry)
             byKey[key] = idx
+            bySurahLists.getOrPut(surahNum) { ArrayList() }.add(idx)
             if (tokens.size >= 2) {
                 val seenBi = HashSet<String>()
                 for (i in 0..tokens.size - 2) {
@@ -225,12 +383,14 @@ object MutashabihatEngine {
                 }
             }
         }
+        val bySurah = HashMap<Int, IntArray>(bySurahLists.size * 2)
+        for ((s, l) in bySurahLists) bySurah[s] = l.toIntArray()
         val trigrams = HashMap<String, IntArray>(trigramMap.size * 2)
         for ((g, l) in trigramMap) trigrams[g] = l.toIntArray()
         val bigrams = HashMap<String, IntArray>(bigramMap.size * 2)
         for ((g, l) in bigramMap) bigrams[g] = l.toIntArray()
 
-        val built = Index(verses, byKey, trigrams, bigrams)
+        val built = Index(verses, byKey, bySurah, trigrams, bigrams)
         index = built
         return built
     }
@@ -277,46 +437,165 @@ object MutashabihatEngine {
 
         val m = qTokens.size
         val minRequiredMatch = min(2, m)
+        val selfSet = selectedKeys.toSet()
+        val selectedSurahs = selectedKeys.mapNotNull { it.substringBefore(':').toIntOrNull() }.toSet()
 
-        // 1. Cek pasangan dari Rujukan Kitab Huffaz (Waqar144 / Qari Idrees Al-Asim):
-        //    PENTING: Hanya tampilkan Rujukan Huffaz jika ayat rujukan tersebut MEMANG memiliki kemiripan
-        //    dengan frasa yang sedang Anda coret (`qTokens`), dan HANYA sorot merah kata-kata yang cocok
-        //    dengan `qTokens` (jangan pernah menyorot kata lain di luar frasa yang dicoret!).
+        // Seluruh token dari ayat yang tersentuh stabilo (untuk mencocokkan frasa bab Asrar al-Takrar)
+        val fullSelectedVerseTokens = ArrayList<String>()
+        for (k in selectedKeys) {
+            idx.byKey[k]?.let { fullSelectedVerseTokens.addAll(idx.verses[it].tokens) }
+        }
+
+        // =========================================================================
+        // 1. KITAB ASRĀR AL-TAKRĀR FĪ AL-QUR’ĀN (IMAM AL-KIRMĀNĪ — 588 BAB)
+        // =========================================================================
+        val asrarRawList = ensureAsrarEntries(context)
+        val matchedAsrarEntries = ArrayList<AsrarEntryRaw>()
+
+        for (entry in asrarRawList) {
+            val isMainSurah = entry.surahNumber in selectedSurahs
+            val isRefSurah = !isMainSurah && entry.refs.any { it.surahNumber in selectedSurahs }
+            if (!isMainSurah && !isRefSurah) continue
+
+            if (isMainSurah) {
+                val pTokens = entry.phraseTokens
+                val minNeed = min(2, pTokens.size)
+                val lcsWithQuery = lcsMatchedIndices(pTokens, qTokens).size
+                val lcsWithFullVerse = lcsMatchedIndices(pTokens, fullSelectedVerseTokens).size
+                val ratioToPhrase = lcsWithQuery.toFloat() / pTokens.size.coerceAtLeast(1)
+                val fullRatioToPhrase = lcsWithFullVerse.toFloat() / pTokens.size.coerceAtLeast(1)
+                if ((lcsWithQuery >= minNeed && ratioToPhrase >= 0.50f) ||
+                    (lcsWithFullVerse >= pTokens.size && fullRatioToPhrase >= 0.75f && lcsWithQuery >= 1)
+                ) {
+                    matchedAsrarEntries.add(entry)
+                }
+            } else {
+                // Jika ayat yang sedang dicoret adalah salah satu surat pembanding di dalam ayah_refs
+                val matchingRefs = entry.refs.filter { it.surahNumber in selectedSurahs }
+                var hit = false
+                for (r in matchingRefs) {
+                    if (r.ayah != null && "${r.surahNumber}:${r.ayah}" in selfSet) {
+                        hit = true
+                        break
+                    }
+                    for (qt in r.quotedTokensList) {
+                        val minNeed = min(2, qt.size)
+                        val lcsQ = lcsMatchedIndices(qt, qTokens).size
+                        if (lcsQ >= minNeed && lcsQ.toFloat() / qt.size.coerceAtLeast(1) >= 0.60f) {
+                            hit = true
+                            break
+                        }
+                    }
+                    if (hit) break
+                }
+                if (hit) matchedAsrarEntries.add(entry)
+            }
+        }
+
+        val asrarInsights = matchedAsrarEntries.distinctBy { it.id }.take(3).map { e ->
+            AsrarAlTakrarInsight(
+                id = e.id,
+                surahNumber = e.surahNumber,
+                surahNameAr = e.surahNameAr,
+                phraseAr = e.phraseAr,
+                differenceType = e.differenceType,
+                differenceLabelId = differenceTypeToIndonesianLabel(e.differenceType),
+                explanationAr = e.explanationAr
+            )
+        }
+
+        val matches = ArrayList<Match>()
+        val addedKeys = HashSet<String>()
+
+        // Resolusi otomatis ayat-ayat pembanding yang disebut di dalam bab Asrar al-Takrar yang cocok
+        for (entry in matchedAsrarEntries.take(3)) {
+            // a) Jika pengguna sedang di surat pembanding, cari ayat utama bab tersebut (entry.surahNumber)
+            if (entry.surahNumber !in selectedSurahs) {
+                resolveVerseInSurah(idx, entry.surahNumber, null, listOf(entry.phraseTokens), qTokens)?.let { v ->
+                    if (v.key !in selfSet && addedKeys.add(v.key)) {
+                        val matchedIdx = lcsMatchedIndices(qTokens, v.tokens).ifEmpty {
+                            lcsMatchedIndices(entry.phraseTokens, v.tokens)
+                        }
+                        val denom = min(qTokens.size, v.tokens.size).coerceAtLeast(1)
+                        val sc = (matchedIdx.size.toFloat() / denom).coerceIn(0.55f, 0.99f)
+                        matches.add(
+                            Match(
+                                verse = v,
+                                score = sc,
+                                isCuratedHuffaz = false,
+                                isAsrarAlTakrar = true,
+                                asrarNoteAr = "الموضع الأصلي في سورة ${entry.surahNameAr}: {${entry.phraseAr}}",
+                                words = v.words.mapIndexed { i, w -> CandidateWord(w, i in matchedIdx) }
+                            )
+                        )
+                    }
+                }
+            }
+            // b) Cari setiap ayat pembanding di entry.refs
+            for (ref in entry.refs) {
+                val searchQuotes = if (ref.quotedTokensList.isNotEmpty()) {
+                    ref.quotedTokensList
+                } else {
+                    listOf(entry.phraseTokens)
+                }
+                val v = resolveVerseInSurah(idx, ref.surahNumber, ref.ayah, searchQuotes, qTokens) ?: continue
+                if (v.key in selfSet || !addedKeys.add(v.key)) continue
+                val matchedIdx = lcsMatchedIndices(qTokens, v.tokens).ifEmpty {
+                    searchQuotes.firstOrNull()?.let { lcsMatchedIndices(it, v.tokens) } ?: emptySet()
+                }
+                val denom = min(qTokens.size, v.tokens.size).coerceAtLeast(1)
+                val sc = (matchedIdx.size.toFloat() / denom).coerceIn(0.55f, 0.99f)
+                matches.add(
+                    Match(
+                        verse = v,
+                        score = sc,
+                        isCuratedHuffaz = false,
+                        isAsrarAlTakrar = true,
+                        asrarNoteAr = ref.note.takeIf { it.isNotBlank() && !it.contains("لم يذكر الكتاب") },
+                        words = v.words.mapIndexed { i, w -> CandidateWord(w, i in matchedIdx) }
+                    )
+                )
+            }
+        }
+
+        // =========================================================================
+        // 2. RUJUKAN KITAB HUFFAZ (WAQAR144 / QARI IDREES AL-ASIM)
+        // =========================================================================
         val curated = ensureCuratedMap(context)
         val curatedTargetKeys = LinkedHashSet<String>()
         for (sk in selectedKeys) {
             curated[sk]?.let { curatedTargetKeys.addAll(it) }
         }
-        curatedTargetKeys.removeAll(selectedKeys.toSet())
+        curatedTargetKeys.removeAll(selfSet)
 
-        val matches = ArrayList<Match>()
-        val addedKeys = HashSet<String>()
-
+        val huffazMatches = ArrayList<Match>()
         for (targetKey in curatedTargetKeys) {
+            if (targetKey in addedKeys) continue
             val vi = idx.byKey[targetKey] ?: continue
             val v = idx.verses[vi]
             val matchedIdx = lcsMatchedIndices(qTokens, v.tokens)
-            // Jika pengguna mencoret bagian ayat tertentu (bukan seluruh ayat),
-            // pastikan rujukan Huffaz tersebut memang mengandung kata yang dicoret!
             if (!wholeVerse && matchedIdx.size < minRequiredMatch) continue
             if (matchedIdx.isEmpty()) continue
 
             val denom = min(qTokens.size, v.tokens.size).coerceAtLeast(1)
-            val lcsScore = (matchedIdx.size.toFloat() / denom).coerceIn(0.35f, 0.99f)
-            matches.add(
+            val lcsScore = (matchedIdx.size.toFloat() / denom).coerceIn(0.50f, 0.99f)
+            huffazMatches.add(
                 Match(
                     verse = v,
                     score = lcsScore,
                     isCuratedHuffaz = true,
+                    isAsrarAlTakrar = false,
                     words = v.words.mapIndexed { i, w -> CandidateWord(w, i in matchedIdx) }
                 )
             )
             addedKeys.add(v.key)
         }
-        matches.sortByDescending { it.score }
+        huffazMatches.sortByDescending { it.score }
+        matches.addAll(huffazMatches)
 
-        // 2. Pencocokan frasa (3-gram & 2-gram) + LCS atas seluruh 6.236 ayat Al-Qur'an
-        //    untuk menemukan semua ayat yang memiliki lafaz sama/mirip dengan frasa yang dicoret (`qTokens`)
+        // =========================================================================
+        // 3. PENCOCOKAN MATEMATIS (3-GRAM / 2-GRAM + LCS) DENGAN BATAS KETAT >= 50%
+        // =========================================================================
         val candidates = HashMap<Int, Int>()
         if (m >= 3) {
             val seenTri = HashSet<String>()
@@ -335,7 +614,6 @@ object MutashabihatEngine {
             }
         }
 
-        val selfSet = selectedKeys.toSet()
         val ranked = candidates.entries
             .filter { idx.verses[it.key].key !in selfSet && idx.verses[it.key].key !in addedKeys }
             .sortedByDescending { it.value }
@@ -347,15 +625,16 @@ object MutashabihatEngine {
             val matchedIdx = lcsMatchedIndices(qTokens, v.tokens)
             val lcs = matchedIdx.size
             if (lcs < minRequiredMatch) continue
-            // Pastikan minimal ada 2 kata berurutan (atau seluruh 2 kata jika m == 2) yang cocok
+            // Rasio kemiripan terhadap frasa yang distabilo WAJIB >= 50% (MIN_MATH_SIMILARITY)
             val ratio = lcs.toFloat() / m.coerceAtLeast(1)
+            if (ratio < MIN_MATH_SIMILARITY) continue
             if (m >= 4 && lcs < 2) continue
-            if (ratio < 0.34f && lcs < 3) continue
             algorithmicMatches.add(
                 Match(
                     verse = v,
-                    score = ratio.coerceIn(0.25f, 1.0f),
+                    score = ratio.coerceIn(MIN_MATH_SIMILARITY, 1.0f),
                     isCuratedHuffaz = false,
+                    isAsrarAlTakrar = false,
                     words = v.words.mapIndexed { i, w -> CandidateWord(w, i in matchedIdx) }
                 )
             )
@@ -371,8 +650,56 @@ object MutashabihatEngine {
             queryWords = qWords,
             lines = mapped.lines,
             usedWholeVerse = wholeVerse,
+            asrarInsights = asrarInsights,
             matches = matches.take(15)
         )
+    }
+
+    /**
+     * Mencari ayat spesifik di dalam Surat [surahNumber] berdasarkan nomor ayat eksplisit [explicitAyah]
+     * atau berdasarkan daftar kutipan frasa Arab [quoteTokensList] dari kitab *Asrār al-Takrār*.
+     */
+    private fun resolveVerseInSurah(
+        idx: Index,
+        surahNumber: Int,
+        explicitAyah: Int?,
+        quoteTokensList: List<List<String>>,
+        fallbackQueryTokens: List<String>
+    ): VerseEntry? {
+        if (explicitAyah != null) {
+            idx.byKey["$surahNumber:$explicitAyah"]?.let { return idx.verses[it] }
+        }
+        val surahVerseIndices = idx.bySurah[surahNumber] ?: return null
+        var bestVerse: VerseEntry? = null
+        var bestScore = 0f
+
+        for (qTokens in quoteTokensList) {
+            if (qTokens.isEmpty()) continue
+            for (vi in surahVerseIndices) {
+                val v = idx.verses[vi]
+                val lcs = lcsMatchedIndices(qTokens, v.tokens).size
+                if (lcs == 0) continue
+                val ratio = lcs.toFloat() / qTokens.size.coerceAtLeast(1)
+                if (ratio > bestScore && (lcs >= min(2, qTokens.size) || ratio >= 0.65f)) {
+                    bestScore = ratio
+                    bestVerse = v
+                }
+            }
+            if (bestVerse != null && bestScore >= 0.75f) return bestVerse
+        }
+
+        if (bestVerse == null && fallbackQueryTokens.isNotEmpty()) {
+            for (vi in surahVerseIndices) {
+                val v = idx.verses[vi]
+                val lcs = lcsMatchedIndices(fallbackQueryTokens, v.tokens).size
+                val ratio = lcs.toFloat() / fallbackQueryTokens.size.coerceAtLeast(1)
+                if (ratio > bestScore && lcs >= min(2, fallbackQueryTokens.size) && ratio >= 0.45f) {
+                    bestScore = ratio
+                    bestVerse = v
+                }
+            }
+        }
+        return bestVerse
     }
 
     private fun normalizedOrSelf(w: String): String {

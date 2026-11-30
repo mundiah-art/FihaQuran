@@ -1,6 +1,7 @@
 package com.fiha.quran
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -314,6 +315,90 @@ private fun ReadyContent(
         modifier = Modifier.fillMaxWidth()
     )
 
+    // =================================================================================
+    // KARTU KITAB ASRĀR AL-TAKRĀR FĪ AL-QUR’ĀN (IMAM AL-KIRMĀNĪ — TAWJĪH MUTASYĀBIHĀT)
+    // =================================================================================
+    if (result.asrarInsights.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(14.dp))
+        HorizontalDivider(thickness = 0.5.dp, color = QuranColors.DividerColor)
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Text(
+            text = "📖 Rahasia Perbedaan Lafaz (Kitab Asrār al-Takrār)",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = QuranColors.TextPrimary
+        )
+        Text(
+            text = "Penjelasan Imam Mahmūd bin Hamzah al-Kirmānī (w. 505 H) tentang rahasia perbedaan & pengulangan lafaz ayat ini:",
+            fontSize = 12.sp,
+            color = QuranColors.TextSecondary,
+            modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+        )
+
+        val goldBorder = if (QuranColors.isDark) Color(0x88D4AF37) else Color(0xFFB8860B)
+        val goldBg = if (QuranColors.isDark) Color(0xFF231E12) else Color(0xFFFFFBF0)
+        val badgeBg = if (QuranColors.isDark) Color(0xFF3A3018) else Color(0xFFF5E6C4)
+        val badgeTextCol = if (QuranColors.isDark) Color(0xFFFFD54F) else Color(0xFF6D4C00)
+
+        result.asrarInsights.forEach { insight ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 5.dp)
+                    .background(goldBg, RoundedCornerShape(10.dp))
+                    .border(1.dp, goldBorder, RoundedCornerShape(10.dp))
+                    .padding(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Bab #${insight.id} • سورة ${insight.surahNameAr}",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = badgeTextCol
+                    )
+                    Text(
+                        text = insight.differenceLabelId,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = badgeTextCol,
+                        modifier = Modifier
+                            .background(badgeBg, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                    Text(
+                        text = "﴿ ${insight.phraseAr} ﴾",
+                        fontFamily = MushafArabicFontFamily,
+                        fontSize = 20.sp,
+                        lineHeight = 36.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (QuranColors.isDark) Color(0xFFFFD54F) else Color(0xFF8D5B00),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                    )
+                    Text(
+                        text = insight.explanationAr,
+                        fontFamily = MushafArabicFontFamily,
+                        fontSize = 18.5.sp,
+                        lineHeight = 34.sp,
+                        color = QuranColors.TextPrimary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                    )
+                }
+            }
+        }
+    }
+
     Spacer(modifier = Modifier.height(14.dp))
     HorizontalDivider(thickness = 0.5.dp, color = QuranColors.DividerColor)
     Spacer(modifier = Modifier.height(10.dp))
@@ -327,14 +412,14 @@ private fun ReadyContent(
 
     if (result.matches.isEmpty()) {
         Text(
-            text = "Tidak ditemukan ayat lain dengan kemiripan frasa langsung.",
+            text = "Tidak ditemukan ayat lain dengan kemiripan frasa ≥ 50%.",
             fontSize = 14.sp,
             color = QuranColors.TextSecondary,
             modifier = Modifier.padding(top = 6.dp)
         )
     } else {
         Text(
-            text = "Kata berwarna MERAH = bagian lafaz yang SAMA/MIRIP dengan yang Anda stabilo. Ketuk ayat untuk membuka halamannya.",
+            text = "Kata berwarna MERAH = bagian lafaz yang SAMA/MIRIP dengan yang Anda stabilo (pencocokan matematis dibatasi ≥ 50%). Ketuk ayat untuk membuka halamannya.",
             fontSize = 12.sp,
             color = QuranColors.TextSecondary,
             modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
@@ -385,15 +470,33 @@ private fun ReadyContent(
                         color = QuranColors.PrimaryAccent
                     )
                     Text(
-                        text = if (match.isCuratedHuffaz) {
-                            "📚 Rujukan Huffaz  •  Hal. ${match.verse.page}"
-                        } else {
-                            "Hal. ${match.verse.page}  •  Kemiripan ${(match.score * 100).toInt()}%"
+                        text = when {
+                            match.isAsrarAlTakrar -> "📖 Asrār al-Takrār  •  Hal. ${match.verse.page}"
+                            match.isCuratedHuffaz -> "📚 Rujukan Huffaz  •  Hal. ${match.verse.page}"
+                            else -> "Hal. ${match.verse.page}  •  Kemiripan ${(match.score * 100).toInt()}%"
                         },
                         fontSize = 11.5.sp,
-                        fontWeight = if (match.isCuratedHuffaz) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (match.isCuratedHuffaz) Color(0xFF2E7D32) else QuranColors.TextSecondary
+                        fontWeight = if (match.isAsrarAlTakrar || match.isCuratedHuffaz) FontWeight.SemiBold else FontWeight.Normal,
+                        color = when {
+                            match.isAsrarAlTakrar -> if (QuranColors.isDark) Color(0xFFFFD54F) else Color(0xFF8D5B00)
+                            match.isCuratedHuffaz -> Color(0xFF2E7D32)
+                            else -> QuranColors.TextSecondary
+                        }
                     )
+                }
+                if (!match.asrarNoteAr.isNullOrBlank()) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                        Text(
+                            text = "💡 ${match.asrarNoteAr}",
+                            fontFamily = MushafArabicFontFamily,
+                            fontSize = 16.sp,
+                            lineHeight = 28.sp,
+                            color = if (QuranColors.isDark) Color(0xFFFFD54F) else Color(0xFF795548),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                        )
+                    }
                 }
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     Text(
