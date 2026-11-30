@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
@@ -38,9 +39,12 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private val InvertAndroidFilter = ColorMatrixColorFilter(
     floatArrayOf(
@@ -70,8 +74,11 @@ private val BacksideNightFilter = ColorMatrixColorFilter(
 )
 
 /**
- * Engine Interactive Paper Page Curl bebas jitter + Stabilo Kuas Organik:
- * - Mendukung mode Baca (membalik kertas 3D & pinch-to-zoom)
+ * Engine Interactive Paper Page Curl bebas jitter + Stabilo Kuas Organik + Book Riffling Physics:
+ * - Mendukung mode Baca (membalik kertas 3D berbobot natural & pinch-to-zoom)
+ * - Mendukung mode Book Riffling (`isScrubbing` / `scrubTargetPageFloat`): saat slider per-Juz digeser,
+ *   kertas mushaf berkelebat (rapidly flipping/riffling) mengikuti pergerakan slider dengan inersia
+ *   kertas berbobot, lalu melambat dan jatuh menutup dengan lembut (*gravity settle*) saat slider berhenti.
  * - Mendukung mode Stabilo Kuas (`isHighlightMode = true`): sekali sapu jari langsung membentuk
  *   coretan kuas organik yang dipermudah mengikuti baris ayat, atau mode Hapus (`isEraserMode = true`).
  * - Coretan stabilo digambar menyatu dengan lembar halaman sehingga ikut melengkung 3D saat kertas dibalik!
@@ -90,12 +97,91 @@ fun InteractivePageCurlReader(
     loadPageBitmap: suspend (Int) -> Bitmap?,
     onPageChanged: (Int) -> Unit,
     onSingleTap: () -> Unit,
+    isScrubbing: Boolean = false,
+    scrubTargetPageFloat: Float = currentPage.toFloat(),
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current.density
 
     var cacheVersion by remember { mutableIntStateOf(0) }
+
+    // State Fisika Book Riffling (mengikuti pergerakan slider dengan inersia kertas & efek jatuh gravitasi)
+    var riffleVisualPage by remember { mutableFloatStateOf(currentPage.toFloat()) }
+    var riffleVelocity by remember { mutableFloatStateOf(0f) }
+    var riffleSettleLift by remember { mutableFloatStateOf(0f) }
+    var riffleLastDir by remember { mutableIntStateOf(1) }
+    var isRiffleActive by remember { mutableStateOf(false) }
+
+    // Sinkronkan posisi visual saat berpindah halaman secara normal (di luar scrubbing)
+    LaunchedEffect(currentPage, isScrubbing) {
+        if (!isScrubbing && !isRiffleActive) {
+            riffleVisualPage = currentPage.toFloat()
+        }
+    }
+
+    // Loop fisika 60/120fps yang sangat ringan (hanya aktif selama slider digeser atau kertas sedang jatuh menutup)
+    LaunchedEffect(isScrubbing, scrubTargetPageFloat) {
+        if (isScrubbing || isRiffleActive || abs(scrubTargetPageFloat - riffleVisualPage) > 0.005f) {
+            isRiffleActive = true
+            var lastNanos = 0L
+            while (true) {
+                var keepGoing = false
+                withFrameNanos { nanos ->
+                    val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                    lastNanos = nanos
+
+                    val target = if (isScrubbing) {
+                        scrubTargetPageFloat
+                    } else {
+                        scrubTargetPageFloat.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES).toFloat()
+                    }
+                    val diff = target - riffleVisualPage
+
+                    // Inersia lembaran kertas: mengejar target slider dengan redaman berbobot
+                    val stiffness = if (isScrubbing) 15f else 19f
+                    val step = diff * (stiffness * dt).coerceAtMost(0.82f)
+                    riffleVisualPage += step
+                    val instVel = step / dt
+                    riffleVelocity = riffleVelocity * 0.72f + instVel * 0.28f
+
+                    if (abs(riffleVelocity) > 0.18f) {
+                        riffleLastDir = if (riffleVelocity >= 0f) +1 else -1
+                    } else if (abs(diff) > 0.02f) {
+                        riffleLastDir = if (diff >= 0f) +1 else -1
+                    }
+
+                    // Saat jari bergerak di slider, kertas terangkat; saat jari berhenti (baik masih menahan
+                    // slider maupun sudah dilepas), kertas perlahan jatuh menutup (gravity drop)
+                    val speedNorm = (abs(riffleVelocity) / 6.5f).coerceIn(0f, 1f)
+                    val distNorm = (abs(diff) * 2.4f).coerceIn(0f, 1f)
+                    val desiredLift = maxOf(speedNorm, distNorm)
+
+                    riffleSettleLift = if (desiredLift > riffleSettleLift) {
+                        (riffleSettleLift + (desiredLift - riffleSettleLift) * (20f * dt).coerceAtMost(1f)).coerceIn(0f, 1f)
+                    } else {
+                        // Gravitasi kertas jatuh dengan lembut saat gerakan berhenti
+                        (riffleSettleLift - dt * 3.1f).coerceAtLeast(0f)
+                    }
+
+                    keepGoing = isScrubbing || abs(diff) > 0.008f || riffleSettleLift > 0.01f
+                    if (!keepGoing) {
+                        riffleVisualPage = target
+                        riffleVelocity = 0f
+                        riffleSettleLift = 0f
+                        isRiffleActive = false
+                    }
+                }
+                if (!keepGoing) break
+            }
+        }
+    }
+
+    val activeCenterPage = if (isRiffleActive) {
+        riffleVisualPage.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES)
+    } else {
+        currentPage
+    }
 
     val currBitmap = remember(currentPage, cacheVersion) { getCachedBitmap(currentPage) }
     val nextBitmap = remember(currentPage, cacheVersion) {
@@ -120,8 +206,9 @@ fun InteractivePageCurlReader(
     val activeBrushRawPoints = remember { mutableStateListOf<Pair<Float, Float>>() }
     var livePreviewStroke by remember { mutableStateOf<HighlightManager.BrushStroke?>(null) }
 
-    LaunchedEffect(currentPage) {
-        for (p in intArrayOf(currentPage, currentPage + 1, currentPage - 1, currentPage + 2)) {
+    // Preload ringan non-blocking untuk halaman yang sedang dilewati saat baca maupun saat riffling
+    LaunchedEffect(activeCenterPage) {
+        for (p in intArrayOf(activeCenterPage, activeCenterPage + 1, activeCenterPage - 1, activeCenterPage + 2)) {
             if (p in 1..QuranData.TOTAL_PAGES && getCachedBitmap(p) == null) {
                 launch {
                     if (loadPageBitmap(p) != null) {
@@ -410,16 +497,29 @@ fun InteractivePageCurlReader(
                                 }
                             } else if (isDraggingCurl) {
                                 val raw = change.position
+                                // Efek bobot kertas natural (tactile paper weight resistance di awal tarikan)
                                 touchPoint = if (curlDirection == +1) {
+                                    val rawSpan = (raw.x / w).coerceIn(0.004f, 1.8f)
+                                    val weightedX = if (rawSpan < 1f) {
+                                        w * rawSpan.pow(1.14f)
+                                    } else {
+                                        raw.x
+                                    }
                                     constrainCurlPoint(
-                                        touch = Offset(raw.x.coerceAtLeast(4f), raw.y),
+                                        touch = Offset(weightedX.coerceAtLeast(4f), raw.y),
                                         origin = originCorner,
                                         spineX = w,
                                         h = h
                                     )
                                 } else {
+                                    val rawSpan = ((w - raw.x) / w).coerceIn(0.004f, 1.8f)
+                                    val weightedX = if (rawSpan < 1f) {
+                                        w - w * rawSpan.pow(1.14f)
+                                    } else {
+                                        raw.x
+                                    }
                                     constrainCurlPoint(
-                                        touch = Offset(raw.x.coerceAtMost(w - 4f), raw.y),
+                                        touch = Offset(weightedX.coerceAtMost(w - 4f), raw.y),
                                         origin = originCorner,
                                         spineX = 0f,
                                         h = h
@@ -469,8 +569,8 @@ fun InteractivePageCurlReader(
                                 animProgress.animateTo(
                                     targetValue = 1f,
                                     animationSpec = tween(
-                                        durationMillis = if (completeFlip) 320 else 220,
-                                        easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+                                        durationMillis = if (completeFlip) 385 else 275,
+                                        easing = CubicBezierEasing(0.18f, 0.88f, 0.28f, 1f)
                                     )
                                 ) {
                                     val t = value
@@ -505,8 +605,88 @@ fun InteractivePageCurlReader(
                 currStrokes
             }
 
-            // Case 1: Idle (no active curl)
-            if (curlDirection == 0) {
+            // Determine active curl state: either manual finger drag OR slider Book Riffling
+            val effectiveDir: Int
+            val topPageNum: Int
+            val underPageNum: Int
+            val topBmp: Bitmap?
+            val underBmp: Bitmap?
+            val topStrokes: List<HighlightManager.BrushStroke>
+            val underStrokes: List<HighlightManager.BrushStroke>
+            val ox: Float
+            val oy: Float
+            val tx: Float
+            val ty: Float
+
+            val pFloor = floor(riffleVisualPage).toInt().coerceIn(1, QuranData.TOTAL_PAGES)
+            val pCeil = (pFloor + 1).coerceIn(1, QuranData.TOTAL_PAGES)
+            val rawFrac = (riffleVisualPage - pFloor).coerceIn(0f, 1f)
+
+            if (curlDirection != 0) {
+                effectiveDir = curlDirection
+                topPageNum = currentPage
+                underPageNum = if (curlDirection == +1) {
+                    (currentPage + 1).coerceAtMost(QuranData.TOTAL_PAGES)
+                } else {
+                    (currentPage - 1).coerceAtLeast(1)
+                }
+                topBmp = currBitmap
+                underBmp = if (curlDirection == +1) nextBitmap else prevBitmap
+                topStrokes = combinedCurrStrokes
+                underStrokes = if (curlDirection == +1) nextStrokes else prevStrokes
+                ox = originCorner.x
+                oy = originCorner.y
+                tx = touchPoint.x
+                ty = touchPoint.y
+            } else if (isRiffleActive && (riffleSettleLift > 0.015f || (rawFrac in 0.008f..0.992f && pFloor != pCeil))) {
+                effectiveDir = riffleLastDir
+                // Progress setiap lembar kertas yang berkelebat (0..1) dikalikan tinggi angkatan gravitasi
+                val sheetPhase = if (effectiveDir >= 0) rawFrac else (1f - rawFrac)
+                // Saat slider bergerak cepat namun berada tepat di batas bilangan bulat, tetap angkat
+                // sedikit sudut kertas sesuai momentum riffleSettleLift agar terasa seperti buku di-riffle
+                val baseProgress = if (rawFrac in 0.01f..0.99f) {
+                    sheetPhase
+                } else {
+                    0.24f * riffleSettleLift
+                }
+                val weightedProgress = (baseProgress * (0.35f + 0.65f * riffleSettleLift)).coerceIn(0.01f, 0.96f)
+                val archLift = sin(weightedProgress * Math.PI.toFloat()) * h * 0.14f * riffleSettleLift
+
+                if (effectiveDir >= 0) {
+                    topPageNum = pFloor
+                    underPageNum = pCeil
+                    ox = 0f
+                    oy = h * 0.88f
+                    tx = (w * (0.05f + weightedProgress * 1.48f)).coerceIn(6f, w * 1.85f)
+                    ty = (oy - archLift).coerceIn(h * 0.22f, h * 0.96f)
+                } else {
+                    topPageNum = pCeil
+                    underPageNum = pFloor
+                    ox = w
+                    oy = h * 0.88f
+                    tx = (w - w * (0.05f + weightedProgress * 1.48f)).coerceIn(-w * 0.85f, w - 6f)
+                    ty = (oy - archLift).coerceIn(h * 0.22f, h * 0.96f)
+                }
+                topBmp = getCachedBitmap(topPageNum)
+                underBmp = getCachedBitmap(underPageNum)
+                topStrokes = HighlightManager.getStrokes(topPageNum)
+                underStrokes = HighlightManager.getStrokes(underPageNum)
+            } else {
+                effectiveDir = 0
+                topPageNum = currentPage
+                underPageNum = currentPage
+                topBmp = currBitmap
+                underBmp = currBitmap
+                topStrokes = combinedCurrStrokes
+                underStrokes = combinedCurrStrokes
+                ox = 0f
+                oy = 0f
+                tx = 0f
+                ty = 0f
+            }
+
+            // Case 1: Idle (no active curl & no active riffling)
+            if (effectiveDir == 0) {
                 canvas.save()
                 if (zoomScale > 1.01f) {
                     canvas.translate(w / 2f + zoomOffset.x, h / 2f + zoomOffset.y)
@@ -515,9 +695,9 @@ fun InteractivePageCurlReader(
                 }
                 drawPageWithArabicFooter(
                     canvas = canvas,
-                    bmp = currBitmap,
-                    strokes = combinedCurrStrokes,
-                    pageNumber = currentPage,
+                    bmp = topBmp,
+                    strokes = topStrokes,
+                    pageNumber = topPageNum,
                     w = w,
                     h = h,
                     density = density,
@@ -535,21 +715,7 @@ fun InteractivePageCurlReader(
                 return@Canvas
             }
 
-            // Case 2: Active Interactive Page Curl
-            val topBmp = currBitmap
-            val underPage = if (curlDirection == +1) {
-                (currentPage + 1).coerceAtMost(QuranData.TOTAL_PAGES)
-            } else {
-                (currentPage - 1).coerceAtLeast(1)
-            }
-            val underBmp = if (curlDirection == +1) nextBitmap else prevBitmap
-            val underStrokes = if (curlDirection == +1) nextStrokes else prevStrokes
-
-            val ox = originCorner.x
-            val oy = originCorner.y
-            val tx = touchPoint.x
-            val ty = touchPoint.y
-
+            // Case 2: Active Interactive Page Curl or Book Riffling
             val dx = tx - ox
             val dy = ty - oy
             val dist = hypot(dx, dy)
@@ -557,8 +723,8 @@ fun InteractivePageCurlReader(
                 drawPageWithArabicFooter(
                     canvas = canvas,
                     bmp = topBmp,
-                    strokes = combinedCurrStrokes,
-                    pageNumber = currentPage,
+                    strokes = topStrokes,
+                    pageNumber = topPageNum,
                     w = w,
                     h = h,
                     density = density,
@@ -584,8 +750,8 @@ fun InteractivePageCurlReader(
             drawPageWithArabicFooter(
                 canvas = canvas,
                 bmp = topBmp,
-                strokes = combinedCurrStrokes,
-                pageNumber = currentPage,
+                strokes = topStrokes,
+                pageNumber = topPageNum,
                 w = w,
                 h = h,
                 density = density,
@@ -610,7 +776,7 @@ fun InteractivePageCurlReader(
                 canvas = canvas,
                 bmp = underBmp,
                 strokes = underStrokes,
-                pageNumber = underPage,
+                pageNumber = underPageNum,
                 w = w,
                 h = h,
                 density = density,
@@ -675,8 +841,8 @@ fun InteractivePageCurlReader(
             drawPageWithArabicFooter(
                 canvas = canvas,
                 bmp = topBmp,
-                strokes = combinedCurrStrokes,
-                pageNumber = currentPage,
+                strokes = topStrokes,
+                pageNumber = topPageNum,
                 w = w,
                 h = h,
                 density = density,
@@ -738,6 +904,29 @@ fun InteractivePageCurlReader(
                     }
                 }
             )
+
+            // 4. Saat mode Book Riffling aktif, gambar efek tumpukan lembaran kertas yang berkelebat
+            // (multi-sheet fanning lines) paralel di sepanjang lipatan agar terasa seperti buku tebal yang di-riffle!
+            if (isRiffleActive && riffleSettleLift > 0.08f) {
+                val fanCount = 3
+                val baseStep = (3.5f + 5.5f * riffleSettleLift) * density
+                for (i in 1..fanCount) {
+                    val offsetDist = i * baseStep
+                    val fmx = mx + ux * offsetDist
+                    val fmy = my + uy * offsetDist
+                    val alpha = ((1f - i / (fanCount + 1f)) * 125f * riffleSettleLift).roundToInt().coerceIn(0, 140)
+                    creaseLinePaint.color = if (nightMode) {
+                        android.graphics.Color.argb(alpha, 210, 205, 190)
+                    } else {
+                        android.graphics.Color.argb(alpha, 130, 115, 92)
+                    }
+                    canvas.drawLine(
+                        fmx - tangentX, fmy - tangentY,
+                        fmx + tangentX, fmy + tangentY,
+                        creaseLinePaint
+                    )
+                }
+            }
         }
     }
 }
@@ -931,11 +1120,13 @@ internal fun drawPageWithArabicFooter(
 
     if (drawFooter) {
         val (juz, pageInJuz) = pageInJuzTwenty(pageNumber)
+        val maxInJuz = juzPageBounds(juz).maxPageInJuz
         val totalArabic = pageNumber.toArabicDigits()
         val juzPageArabic = pageInJuz.toArabicDigits()
+        val juzMaxArabic = maxInJuz.toArabicDigits()
         val juzNumArabic = juz.toArabicDigits()
 
-        val labelText = "$totalArabic   •   جُزْء $juzNumArabic  ( $juzPageArabic / ٢٠ )"
+        val labelText = "$totalArabic   •   جُزْء $juzNumArabic  ( $juzPageArabic / $juzMaxArabic )"
 
         mainTextPaint.textSize = 13.5f * density
         mainTextPaint.color = if (nightMode) {

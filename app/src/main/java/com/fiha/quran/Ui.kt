@@ -34,6 +34,46 @@ fun Int.toArabicDigits(): String {
 }
 
 /**
+ * Informasi rentang halaman untuk suatu Juz:
+ * - [juz]: Nomor Juz (1..30)
+ * - [firstAbsPage]..[lastAbsPage]: Rentang halaman mushaf absolut di dalam Juz ini
+ * - [minPageInJuz]..[maxPageInJuz]: Skala halaman per-Juz (0..20 untuk Juz 1, 1..20 untuk Juz 2..29, 1..23 untuk Juz 30)
+ */
+data class JuzPageBounds(
+    val juz: Int,
+    val firstAbsPage: Int,
+    val lastAbsPage: Int,
+    val minPageInJuz: Int,
+    val maxPageInJuz: Int
+) {
+    /** Mengonversi nilai halaman per-Juz (float kontinu dari slider) ke halaman absolut mushaf (float kontinu). */
+    fun juzOffsetToAbsPageFloat(juzPageFloat: Float): Float {
+        val clamped = juzPageFloat.coerceIn(minPageInJuz.toFloat(), maxPageInJuz.toFloat())
+        return (firstAbsPage + (clamped - minPageInJuz)).coerceIn(firstAbsPage.toFloat(), lastAbsPage.toFloat())
+    }
+
+    /** Mengonversi halaman absolut mushaf ke nilai halaman di dalam Juz. */
+    fun absPageToJuzOffset(absPage: Int): Int {
+        return (absPage - firstAbsPage + minPageInJuz).coerceIn(minPageInJuz, maxPageInJuz)
+    }
+}
+
+fun juzPageBounds(juz: Int): JuzPageBounds {
+    val validJuz = juz.coerceIn(1, 30)
+    val firstAbs = QuranData.JUZ_START_PAGE[validJuz - 1]
+    val lastAbs = if (validJuz < 30) QuranData.JUZ_START_PAGE[validJuz] - 1 else QuranData.TOTAL_PAGES
+    val minInJuz = if (validJuz == 1) 0 else 1
+    val maxInJuz = minInJuz + (lastAbs - firstAbs)
+    return JuzPageBounds(
+        juz = validJuz,
+        firstAbsPage = firstAbs,
+        lastAbsPage = lastAbs,
+        minPageInJuz = minInJuz,
+        maxPageInJuz = maxInJuz
+    )
+}
+
+/**
  * Menghitung nomor halaman di dalam Juz (٠ / ١ s/d ٢٠) untuk sebuah halaman mushaf (1..604).
  * - Khusus halaman 1 (Surat Al-Fatihah) adalah halaman 0 (٠) di dalam Juz 1, sehingga
  *   awal Surat Al-Baqarah (halaman 2) menjadi halaman 1 (١) hingga halaman 21 menjadi halaman 20 (٢٠).
@@ -43,16 +83,7 @@ fun Int.toArabicDigits(): String {
 fun pageInJuzTwenty(page: Int): Pair<Int, Int> {
     if (page == 1) return 1 to 0
     val juz = QuranData.juzForPage(page)
-    val startPage = if (juz == 1) 2 else QuranData.JUZ_START_PAGE[juz - 1]
-    val endPage = if (juz < 30) QuranData.JUZ_START_PAGE[juz] - 1 else QuranData.TOTAL_PAGES
-    val rawOffset = (page - startPage + 1).coerceAtLeast(1)
-    val span = (endPage - startPage + 1).coerceAtLeast(1)
-    // Sekarang Juz 1 (hal 2..21) dan Juz 2..29 semuanya memiliki span = 20 halaman persis (1..20)!
-    val pageInJuz = when {
-        page == startPage -> 1
-        page == endPage -> 20
-        span == 20 -> rawOffset
-        else -> rawOffset.coerceIn(1, 20)
-    }
+    val bounds = juzPageBounds(juz)
+    val pageInJuz = bounds.absPageToJuzOffset(page)
     return juz to pageInJuz
 }

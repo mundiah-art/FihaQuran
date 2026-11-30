@@ -81,6 +81,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,6 +106,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -217,19 +220,63 @@ private fun ReaderScreen(
     var pillAtTop by remember { mutableStateOf(false) }
     var pillDragOffset by remember { mutableStateOf(Offset.Zero) }
 
+    // States untuk Slider Per-Juz (1-20) & Animasi Book Riffling / Classic Rapid Glide
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubTargetPageFloat by remember { mutableFloatStateOf(initialPage.toFloat()) }
+    var classicGlideVisualPage by remember { mutableFloatStateOf(initialPage.toFloat()) }
+    var isClassicGliding by remember { mutableStateOf(false) }
+
     val pagerState = rememberPagerState(
         initialPage = initialPage - 1,
         pageCount = { QuranData.TOTAL_PAGES }
     )
+
+    // Loop fisika untuk Mode Swipe Classic ketika slider per-Juz digeser (rapid horizontal deck glide)
+    LaunchedEffect(pageCurlEnabled, isScrubbing, scrubTargetPageFloat) {
+        if (!pageCurlEnabled && (isScrubbing || isClassicGliding)) {
+            isClassicGliding = true
+            var lastNanos = 0L
+            while (true) {
+                var keepGoing = false
+                withFrameNanos { nanos ->
+                    val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                    lastNanos = nanos
+                    val target = if (isScrubbing) {
+                        scrubTargetPageFloat
+                    } else {
+                        scrubTargetPageFloat.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES).toFloat()
+                    }
+                    val diff = target - classicGlideVisualPage
+                    val stiffness = if (isScrubbing) 17f else 22f
+                    classicGlideVisualPage += diff * (stiffness * dt).coerceAtMost(0.85f)
+
+                    keepGoing = isScrubbing || abs(diff) > 0.006f
+                    if (!keepGoing) {
+                        classicGlideVisualPage = target
+                        isClassicGliding = false
+                    }
+                }
+                if (!keepGoing) break
+            }
+            val settled = classicGlideVisualPage.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES)
+            if (pagerState.currentPage != settled - 1) {
+                pagerState.scrollToPage(settled - 1)
+            }
+        }
+    }
 
     LaunchedEffect(pagerState, pageCurlEnabled) {
         if (!pageCurlEnabled) {
             snapshotFlow { pagerState.currentPage + 1 }
                 .distinctUntilChanged()
                 .collect { page ->
-                    currentPage = page
-                    prefs.lastPage = page
-                    isBookmarked = prefs.isBookmarked(page)
+                    if (!isScrubbing && !isClassicGliding) {
+                        currentPage = page
+                        scrubTargetPageFloat = page.toFloat()
+                        classicGlideVisualPage = page.toFloat()
+                        prefs.lastPage = page
+                        isBookmarked = prefs.isBookmarked(page)
+                    }
                 }
         }
     }
@@ -238,10 +285,18 @@ private fun ReaderScreen(
         if (!pageCurlEnabled && pagerState.currentPage != currentPage - 1) {
             pagerState.scrollToPage(currentPage - 1)
         }
+        scrubTargetPageFloat = currentPage.toFloat()
+        classicGlideVisualPage = currentPage.toFloat()
     }
 
-    val currentSurah = QuranData.surahForPage(currentPage)
-    val (currentJuz, currentPageInJuz) = pageInJuzTwenty(currentPage)
+    val displayPage = if (isScrubbing) {
+        scrubTargetPageFloat.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES)
+    } else {
+        currentPage
+    }
+    val currentSurah = QuranData.surahForPage(displayPage)
+    val (currentJuz, currentPageInJuz) = pageInJuzTwenty(displayPage)
+    val juzBounds = remember(currentJuz) { juzPageBounds(currentJuz) }
 
     Box(
         modifier = Modifier
@@ -262,11 +317,24 @@ private fun ReaderScreen(
                 loadPageBitmap = loadPageBitmap,
                 onPageChanged = { newPage ->
                     currentPage = newPage
+                    scrubTargetPageFloat = newPage.toFloat()
+                    classicGlideVisualPage = newPage.toFloat()
                     prefs.lastPage = newPage
                     isBookmarked = prefs.isBookmarked(newPage)
                 },
                 onSingleTap = { showBars = !showBars },
+                isScrubbing = isScrubbing,
+                scrubTargetPageFloat = scrubTargetPageFloat,
                 modifier = Modifier.fillMaxSize()
+            )
+        } else if (isClassicGliding) {
+            // Animasi Rapid Horizontal Glide saat slider per-Juz digeser pada mode Swipe Classic
+            ClassicRapidGlideView(
+                visualPageFloat = classicGlideVisualPage,
+                nightMode = nightMode,
+                highlightVersion = highlightVersion,
+                getCachedBitmap = getCachedBitmap,
+                loadPageBitmap = loadPageBitmap
             )
         } else {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -350,7 +418,7 @@ private fun ReaderScreen(
                         color = Color.White
                     )
                     Text(
-                        text = "Juz' $currentJuz (${currentPageInJuz.toArabicDigits()}/٢٠)  •  Hal. ${currentPage.toArabicDigits()} ($currentPage)",
+                        text = "Juz' $currentJuz (${currentPageInJuz.toArabicDigits()}/${juzBounds.maxPageInJuz.toArabicDigits()})  •  Hal. ${displayPage.toArabicDigits()} ($displayPage)",
                         fontSize = 11.5.sp,
                         color = Color(0xFFCFD8DC)
                     )
@@ -586,7 +654,7 @@ private fun ReaderScreen(
             }
         }
 
-        // Bottom Bar Overlay (Page Slider RTL)
+        // Bottom Bar Overlay (Per-Juz 1-20 Page Slider RTL untuk Hafidz + Book Riffling / Rapid Glide)
         AnimatedVisibility(
             visible = showBars && !isHighlightMode,
             enter = slideInVertically { it } + fadeIn(),
@@ -600,17 +668,25 @@ private fun ReaderScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
+                val maxInJuzArabic = juzBounds.maxPageInJuz.toArabicDigits()
+                val denomSpan = (juzBounds.maxPageInJuz - juzBounds.minPageInJuz).coerceAtLeast(1)
+                val pctInJuz = (((currentPageInJuz - juzBounds.minPageInJuz).toFloat() / denomSpan) * 100f)
+                    .roundToInt()
+                    .coerceIn(0, 100)
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Juz' $currentJuz (${currentPageInJuz.toArabicDigits()} / ٢٠)",
+                        text = "Juz' $currentJuz (${currentPageInJuz.toArabicDigits()} / $maxInJuzArabic • $pctInJuz%)",
                         fontSize = 12.sp,
-                        color = Color(0xFFCFD8DC)
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF90CAF9)
                     )
                     Text(
-                        text = "Hal. ${currentPage.toArabicDigits()} / ${QuranData.TOTAL_PAGES.toArabicDigits()} ($currentPage)",
+                        text = "Hal. ${displayPage.toArabicDigits()} / ${QuranData.TOTAL_PAGES.toArabicDigits()} ($displayPage)",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = Color.White
@@ -623,20 +699,44 @@ private fun ReaderScreen(
                 }
 
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    var sliderValue by remember(currentPage) { mutableFloatStateOf(currentPage.toFloat()) }
+                    var juzSliderValue by remember(currentJuz) {
+                        mutableFloatStateOf(juzBounds.absPageToJuzOffset(currentPage).toFloat())
+                    }
+                    LaunchedEffect(currentPage, isScrubbing) {
+                        if (!isScrubbing) {
+                            juzSliderValue = juzBounds.absPageToJuzOffset(currentPage).toFloat()
+                        }
+                    }
+
                     Slider(
-                        value = sliderValue,
-                        onValueChange = { sliderValue = it },
-                        onValueChangeFinished = {
-                            val target = sliderValue.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES)
-                            currentPage = target
-                            prefs.lastPage = target
-                            isBookmarked = prefs.isBookmarked(target)
-                            if (!pageCurlEnabled) {
-                                scope.launch { pagerState.scrollToPage(target - 1) }
+                        value = juzSliderValue.coerceIn(
+                            juzBounds.minPageInJuz.toFloat(),
+                            juzBounds.maxPageInJuz.toFloat()
+                        ),
+                        onValueChange = { newVal ->
+                            isScrubbing = true
+                            juzSliderValue = newVal
+                            val targetAbsFloat = juzBounds.juzOffsetToAbsPageFloat(newVal)
+                            scrubTargetPageFloat = targetAbsFloat
+                            val roundedAbs = targetAbsFloat.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES)
+                            if (roundedAbs != currentPage) {
+                                currentPage = roundedAbs
+                                prefs.lastPage = roundedAbs
+                                isBookmarked = prefs.isBookmarked(roundedAbs)
                             }
                         },
-                        valueRange = 1f..QuranData.TOTAL_PAGES.toFloat(),
+                        onValueChangeFinished = {
+                            val finalAbs = juzBounds.juzOffsetToAbsPageFloat(juzSliderValue)
+                                .roundToInt()
+                                .coerceIn(1, QuranData.TOTAL_PAGES)
+                            juzSliderValue = juzBounds.absPageToJuzOffset(finalAbs).toFloat()
+                            scrubTargetPageFloat = finalAbs.toFloat()
+                            currentPage = finalAbs
+                            prefs.lastPage = finalAbs
+                            isBookmarked = prefs.isBookmarked(finalAbs)
+                            isScrubbing = false
+                        },
+                        valueRange = juzBounds.minPageInJuz.toFloat()..juzBounds.maxPageInJuz.toFloat(),
                         colors = SliderDefaults.colors(
                             thumbColor = Color(0xFF64B5F6),
                             activeTrackColor = Color(0xFF1976D2),
@@ -645,6 +745,148 @@ private fun ReaderScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * Mode Swipe Classic Rapid Glide:
+ * Saat pengguna menggeser slider per-Juz pada mode Geser Standar (Classic Swipe),
+ * halaman mushaf bergeser dengan sangat cepat dan mulus secara horizontal (RTL)
+ * mengikuti kecepatan tangan di slider tanpa membebani performa.
+ */
+@Composable
+private fun ClassicRapidGlideView(
+    visualPageFloat: Float,
+    nightMode: Boolean,
+    highlightVersion: Int,
+    getCachedBitmap: (Int) -> Bitmap?,
+    loadPageBitmap: suspend (Int) -> Bitmap?
+) {
+    val density = LocalDensity.current.density
+    var cacheVersion by remember { mutableIntStateOf(0) }
+
+    val centerPage = visualPageFloat.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES)
+    LaunchedEffect(centerPage) {
+        for (p in intArrayOf(centerPage, centerPage + 1, centerPage - 1, centerPage + 2)) {
+            if (p in 1..QuranData.TOTAL_PAGES && getCachedBitmap(p) == null) {
+                launch {
+                    if (loadPageBitmap(p) != null) {
+                        cacheVersion++
+                    }
+                }
+            }
+        }
+    }
+
+    val pFloor = floor(visualPageFloat).toInt().coerceIn(1, QuranData.TOTAL_PAGES)
+    val pCeil = (pFloor + 1).coerceIn(1, QuranData.TOTAL_PAGES)
+    val frac = (visualPageFloat - pFloor).coerceIn(0f, 1f)
+
+    val bmpFloor = remember(pFloor, cacheVersion) { getCachedBitmap(pFloor) }
+    val bmpCeil = remember(pCeil, cacheVersion) { getCachedBitmap(pCeil) }
+    val strokesFloor = remember(pFloor, highlightVersion) { HighlightManager.getStrokes(pFloor) }
+    val strokesCeil = remember(pCeil, highlightVersion) { HighlightManager.getStrokes(pCeil) }
+
+    val pagePaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    }
+    val highlightPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val footerPillPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val footerBorderPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1f * density
+        }
+    }
+    val footerMainTextPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD)
+        }
+    }
+    val dividerPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val dstRect = remember { Rect() }
+    val pillRect = remember { android.graphics.RectF() }
+
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val canvas = drawContext.canvas.nativeCanvas
+        val w = size.width.coerceAtLeast(1f)
+        val h = size.height.coerceAtLeast(1f)
+        val bgCol = if (nightMode) android.graphics.Color.rgb(14, 14, 14) else android.graphics.Color.rgb(251, 248, 239)
+        canvas.drawColor(bgCol)
+        pagePaint.colorFilter = if (nightMode) {
+            android.graphics.ColorMatrixColorFilter(
+                floatArrayOf(
+                    -1f, 0f, 0f, 0f, 255f,
+                    0f, -1f, 0f, 0f, 255f,
+                    0f, 0f, -1f, 0f, 255f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        } else null
+
+        // Dalam RTL mushaf: halaman yang lebih besar (pCeil) masuk dari sisi KIRI (-w -> 0),
+        // sedangkan halaman sebelumnya (pFloor) bergeser keluar ke arah KANAN (0 -> +w).
+        val gap = 14f * density
+        val slideSpan = w + gap
+
+        // 1. Gambar halaman pFloor yang bergeser ke kanan sebesar +frac * slideSpan
+        canvas.save()
+        canvas.translate(frac * slideSpan, 0f)
+        drawPageWithArabicFooter(
+            canvas = canvas,
+            bmp = bmpFloor,
+            strokes = strokesFloor,
+            pageNumber = pFloor,
+            w = w,
+            h = h,
+            density = density,
+            dstRect = dstRect,
+            pillRect = pillRect,
+            pagePaint = pagePaint,
+            highlightPaint = highlightPaint,
+            pillPaint = footerPillPaint,
+            borderPaint = footerBorderPaint,
+            mainTextPaint = footerMainTextPaint,
+            nightMode = nightMode,
+            drawFooter = true
+        )
+        canvas.restore()
+
+        // 2. Gambar halaman pCeil yang masuk dari kiri sebesar (frac - 1f) * slideSpan
+        if (pCeil != pFloor && frac > 0.002f) {
+            canvas.save()
+            canvas.translate((frac - 1f) * slideSpan, 0f)
+            drawPageWithArabicFooter(
+                canvas = canvas,
+                bmp = bmpCeil,
+                strokes = strokesCeil,
+                pageNumber = pCeil,
+                w = w,
+                h = h,
+                density = density,
+                dstRect = dstRect,
+                pillRect = pillRect,
+                pagePaint = pagePaint,
+                highlightPaint = highlightPaint,
+                pillPaint = footerPillPaint,
+                borderPaint = footerBorderPaint,
+                mainTextPaint = footerMainTextPaint,
+                nightMode = nightMode,
+                drawFooter = true
+            )
+            canvas.restore()
+
+            // Garis pemisah lembut di celah antar halaman saat meluncur cepat
+            val seamX = frac * slideSpan - gap * 0.5f
+            dividerPaint.color = if (nightMode) {
+                android.graphics.Color.argb(90, 255, 255, 255)
+            } else {
+                android.graphics.Color.argb(70, 120, 108, 88)
+            }
+            dividerPaint.strokeWidth = 1.5f * density
+            canvas.drawLine(seamX, h * 0.04f, seamX, h * 0.94f, dividerPaint)
         }
     }
 }
@@ -682,7 +924,8 @@ private fun MushafPageView(
 
     val (juz, pageInJuz) = remember(pageNumber) { pageInJuzTwenty(pageNumber) }
     val arabicFooter = remember(pageNumber) {
-        "${pageNumber.toArabicDigits()}   •   جُزْء ${juz.toArabicDigits()}  ( ${pageInJuz.toArabicDigits()} / ٢٠ )"
+        val maxInJuz = juzPageBounds(juz).maxPageInJuz.toArabicDigits()
+        "${pageNumber.toArabicDigits()}   •   جُزْء ${juz.toArabicDigits()}  ( ${pageInJuz.toArabicDigits()} / $maxInJuz )"
     }
 
     val highlightPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
