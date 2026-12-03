@@ -126,7 +126,12 @@ class ReaderActivity : ComponentActivity() {
     }
 
     private lateinit var prefs: Prefs
-    private val bitmapCache = LruCache<Int, Bitmap>(10)
+    private val bitmapCache: LruCache<Int, Bitmap> = object : LruCache<Int, Bitmap>(
+        ((Runtime.getRuntime().maxMemory() / 1024L).toInt() / 8).coerceIn(16 * 1024, 64 * 1024)
+    ) {
+        override fun sizeOf(key: Int, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -172,6 +177,13 @@ class ReaderActivity : ComponentActivity() {
             }
             if (bmp != null) bitmapCache.put(page, bmp)
             bmp
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            bitmapCache.trimToSize(bitmapCache.maxSize() / 2)
         }
     }
 

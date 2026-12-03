@@ -23,8 +23,8 @@ val generateLauncherIcons by tasks.registering {
                 g.dispose()
                 ImageIO.write(out, "PNG", targetFile)
             }
-            if (srcImg.width > 512) {
-                resizeAndWrite(rawFile, 512)
+            if (srcImg.width > 432) {
+                resizeAndWrite(rawFile, 432)
             }
             val mipmaps = mapOf(
                 "mipmap-mdpi" to 48,

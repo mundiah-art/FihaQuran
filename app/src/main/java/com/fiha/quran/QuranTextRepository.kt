@@ -1,5 +1,6 @@
 package com.fiha.quran
 
+import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -39,25 +40,38 @@ object QuranTextRepository {
     private fun pageFile(page: Int): File =
         File(textDir, String.format(Locale.ROOT, "page%03d.json", page))
 
-    private val pageCache = HashMap<Int, List<Word>>()
+    private val pageCache = LruCache<Int, List<Word>>(64)
+    private val pageFileRegex = Regex("^page(\\d{3})\\.json$")
 
     private fun hasPage(page: Int): Boolean {
         val f = pageFile(page)
         return f.exists() && f.length() > 10
     }
 
-    fun availableCount(): Int = (1..QuranData.TOTAL_PAGES).count { hasPage(it) }
+    fun availableCount(): Int {
+        val dir = textDir
+        if (!dir.exists()) return 0
+        val files = dir.listFiles() ?: return 0
+        var count = 0
+        for (f in files) {
+            if (f.length() <= 10) continue
+            val m = pageFileRegex.matchEntire(f.name) ?: continue
+            val p = m.groupValues[1].toIntOrNull() ?: continue
+            if (p in 1..QuranData.TOTAL_PAGES) count++
+        }
+        return count
+    }
 
     fun isComplete(): Boolean = availableCount() == QuranData.TOTAL_PAGES
 
     @Synchronized
     fun clearCache() {
-        pageCache.clear()
+        pageCache.evictAll()
     }
 
     @Synchronized
     fun pageWords(page: Int): List<Word>? {
-        pageCache[page]?.let { return it }
+        pageCache.get(page)?.let { return it }
         if (!hasPage(page)) return null
         return try {
             val root = JSONObject(pageFile(page).readText())
@@ -75,7 +89,7 @@ object QuranTextRepository {
                     )
                 )
             }
-            pageCache[page] = list
+            pageCache.put(page, list)
             list
         } catch (_: Throwable) {
             pageFile(page).delete()

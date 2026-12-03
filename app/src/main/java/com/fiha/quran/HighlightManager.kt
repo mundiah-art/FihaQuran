@@ -9,6 +9,7 @@ import android.graphics.Rect
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -91,6 +92,8 @@ object HighlightManager {
     )
 
     private val memoryCache = HashMap<Int, MutableList<BrushStroke>>()
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val pageFileRegex = Regex("^page(\\d{3})\\.json$")
 
     val highlightsDir: File
         get() = File(Storage.root, "highlights")
@@ -145,8 +148,9 @@ object HighlightManager {
     fun addStroke(page: Int, stroke: BrushStroke): List<BrushStroke> {
         val current = memoryCache.getOrPut(page) { getStrokes(page).toMutableList() }
         current.add(stroke)
-        saveStrokes(page, current)
-        return current.toList()
+        val snapshot = current.toList()
+        saveStrokesAsync(page, snapshot)
+        return snapshot
     }
 
     @Synchronized
@@ -154,7 +158,9 @@ object HighlightManager {
         val current = memoryCache.getOrPut(page) { getStrokes(page).toMutableList() }
         if (current.isNotEmpty()) {
             current.removeAt(current.lastIndex)
-            saveStrokes(page, current)
+            val snapshot = current.toList()
+            saveStrokesAsync(page, snapshot)
+            return snapshot
         }
         return current.toList()
     }
@@ -188,7 +194,7 @@ object HighlightManager {
         }
         if (hitIndex >= 0) {
             current.removeAt(hitIndex)
-            saveStrokes(page, current)
+            saveStrokesAsync(page, current.toList())
             return true
         }
         return false
@@ -197,26 +203,51 @@ object HighlightManager {
     @Synchronized
     fun clearPage(page: Int) {
         memoryCache[page] = mutableListOf()
-        val f = pageHighlightFile(page)
-        if (f.exists()) f.delete()
+        ioExecutor.execute {
+            try {
+                val f = pageHighlightFile(page)
+                if (f.exists()) f.delete()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     /** Daftar seluruh halaman (1..604) yang memiliki stabilo beserta jumlah coretannya. */
     @Synchronized
     fun listHighlightedPages(): List<Pair<Int, Int>> {
+        val pages = HashSet<Int>()
+        for ((page, strokes) in memoryCache) {
+            if (strokes.isNotEmpty()) pages.add(page)
+        }
         val dir = highlightsDir
-        if (!dir.exists()) return emptyList()
-        val result = mutableListOf<Pair<Int, Int>>()
-        for (page in 1..QuranData.TOTAL_PAGES) {
-            val f = pageHighlightFile(page)
-            if (f.exists() && f.length() > 4) {
-                val count = getStrokes(page).size
-                if (count > 0) {
-                    result.add(page to count)
+        if (dir.exists()) {
+            val files = dir.listFiles()
+            if (files != null) {
+                for (f in files) {
+                    if (f.length() <= 4) continue
+                    val m = pageFileRegex.matchEntire(f.name) ?: continue
+                    val page = m.groupValues[1].toIntOrNull() ?: continue
+                    if (page in 1..QuranData.TOTAL_PAGES && !memoryCache.containsKey(page)) {
+                        pages.add(page)
+                    }
                 }
             }
         }
+        if (pages.isEmpty()) return emptyList()
+        val result = ArrayList<Pair<Int, Int>>(pages.size)
+        for (page in pages.sorted()) {
+            val count = getStrokes(page).size
+            if (count > 0) {
+                result.add(page to count)
+            }
+        }
         return result
+    }
+
+    private fun saveStrokesAsync(page: Int, strokes: List<BrushStroke>) {
+        ioExecutor.execute {
+            saveStrokes(page, strokes)
+        }
     }
 
     private fun saveStrokes(page: Int, strokes: List<BrushStroke>) {
