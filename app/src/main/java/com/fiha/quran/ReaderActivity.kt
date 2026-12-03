@@ -34,12 +34,15 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -537,7 +540,7 @@ private fun ReaderScreen(
                 .align(if (pillAtTop) Alignment.TopCenter else Alignment.BottomCenter)
                 .let { mod ->
                     if (pillAtTop) mod.statusBarsPadding().padding(top = 8.dp)
-                    else mod.navigationBarsPadding().padding(bottom = 38.dp)
+                    else mod.navigationBarsPadding().padding(bottom = 46.dp)
                 }
                 .offset {
                     IntOffset(pillDragOffset.x.roundToInt(), pillDragOffset.y.roundToInt())
@@ -794,7 +797,12 @@ private fun ClassicRapidGlideView(
     getCachedBitmap: (Int) -> Bitmap?,
     loadPageBitmap: suspend (Int) -> Bitmap?
 ) {
-    val density = LocalDensity.current.density
+    val context = LocalContext.current
+    val densityObj = LocalDensity.current
+    val density = densityObj.density
+    val statusBarTopPx = WindowInsets.statusBars.getTop(densityObj).toFloat()
+    val navBarBottomPx = WindowInsets.navigationBars.getBottom(densityObj).toFloat()
+    val mushafTypeface = remember(context) { QpcV2PageRenderer.ensureMushafTypeface(context) }
     var cacheVersion by remember { mutableIntStateOf(0) }
 
     val centerPage = visualPageFloat.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES)
@@ -881,7 +889,10 @@ private fun ClassicRapidGlideView(
             borderPaint = footerBorderPaint,
             mainTextPaint = footerMainTextPaint,
             nightMode = nightMode,
-            drawFooter = true
+            drawFooter = true,
+            statusBarTopPx = statusBarTopPx,
+            navBarBottomPx = navBarBottomPx,
+            mushafTypeface = mushafTypeface
         )
         canvas.restore()
 
@@ -905,7 +916,10 @@ private fun ClassicRapidGlideView(
                 borderPaint = footerBorderPaint,
                 mainTextPaint = footerMainTextPaint,
                 nightMode = nightMode,
-                drawFooter = true
+                drawFooter = true,
+                statusBarTopPx = statusBarTopPx,
+                navBarBottomPx = navBarBottomPx,
+                mushafTypeface = mushafTypeface
             )
             canvas.restore()
 
@@ -936,7 +950,12 @@ private fun MushafPageView(
     loadPageBitmap: suspend (Int) -> Bitmap?,
     onSingleTap: () -> Unit
 ) {
-    val density = LocalDensity.current.density
+    val context = LocalContext.current
+    val densityObj = LocalDensity.current
+    val density = densityObj.density
+    val statusBarTopPx = WindowInsets.statusBars.getTop(densityObj).toFloat()
+    val mushafTypeface = remember(context) { QpcV2PageRenderer.ensureMushafTypeface(context) }
+    val headerTextPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     val cached = remember(pageNumber) { getCachedBitmap(pageNumber) }
     val bitmap by produceState<Bitmap?>(initialValue = cached, key1 = pageNumber) {
         if (value == null) {
@@ -1151,9 +1170,19 @@ private fun MushafPageView(
                         linePaint = edgeLinePaint,
                         nightMode = nightMode
                     )
+                    val pageRect = computePageRect()
+                    dstRect.set(pageRect)
+                    drawMushafTopCalligraphyHeader(
+                        canvas = nativeCanvas,
+                        pageNumber = pageNumber,
+                        pageDstRect = dstRect,
+                        density = density,
+                        statusBarTopPx = statusBarTopPx,
+                        mushafTypeface = mushafTypeface,
+                        textPaint = headerTextPaint,
+                        nightMode = nightMode
+                    )
                     if (allStrokes.isNotEmpty()) {
-                        val r = computePageRect()
-                        dstRect.set(r)
                         HighlightManager.drawPageHighlights(
                             canvas = nativeCanvas,
                             strokes = allStrokes,
@@ -1168,11 +1197,12 @@ private fun MushafPageView(
             CircularProgressIndicator(color = QuranColors.PrimaryAccent)
         }
 
-        // Nomor Halaman Angka Arab di Bawah Tengah Mushaf
+        // Nomor Halaman Angka Arab di Bawah Tengah Mushaf (aman di atas nav bar & terlihat saat mode kuas)
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 7.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 14.dp)
                 .background(
                     color = if (nightMode) Color(0xD71C1C1E) else Color(0xE6F4EEDF),
                     shape = RoundedCornerShape(12.dp)

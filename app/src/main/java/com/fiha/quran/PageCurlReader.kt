@@ -16,7 +16,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,6 +40,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -103,7 +107,12 @@ fun InteractivePageCurlReader(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val density = LocalDensity.current.density
+    val context = LocalContext.current
+    val densityObj = LocalDensity.current
+    val density = densityObj.density
+    val statusBarTopPx = WindowInsets.statusBars.getTop(densityObj).toFloat()
+    val navBarBottomPx = WindowInsets.navigationBars.getBottom(densityObj).toFloat()
+    val mushafTypeface = remember(context) { QpcV2PageRenderer.ensureMushafTypeface(context) }
 
     var cacheVersion by remember { mutableIntStateOf(0) }
 
@@ -766,7 +775,10 @@ fun InteractivePageCurlReader(
                     borderPaint = footerBorderPaint,
                     mainTextPaint = footerMainTextPaint,
                     nightMode = nightMode,
-                    drawFooter = true
+                    drawFooter = true,
+                    statusBarTopPx = statusBarTopPx,
+                    navBarBottomPx = navBarBottomPx,
+                    mushafTypeface = mushafTypeface
                 )
                 canvas.restore()
                 return@Canvas
@@ -793,7 +805,10 @@ fun InteractivePageCurlReader(
                     borderPaint = footerBorderPaint,
                     mainTextPaint = footerMainTextPaint,
                     nightMode = nightMode,
-                    drawFooter = true
+                    drawFooter = true,
+                    statusBarTopPx = statusBarTopPx,
+                    navBarBottomPx = navBarBottomPx,
+                    mushafTypeface = mushafTypeface
                 )
                 return@Canvas
             }
@@ -820,7 +835,10 @@ fun InteractivePageCurlReader(
                 borderPaint = footerBorderPaint,
                 mainTextPaint = footerMainTextPaint,
                 nightMode = nightMode,
-                drawFooter = true
+                drawFooter = true,
+                statusBarTopPx = statusBarTopPx,
+                navBarBottomPx = navBarBottomPx,
+                mushafTypeface = mushafTypeface
             )
 
             buildHalfPlanePolygon(clipUnderPath, w, h, mx, my, ux, uy)
@@ -845,7 +863,10 @@ fun InteractivePageCurlReader(
                 borderPaint = footerBorderPaint,
                 mainTextPaint = footerMainTextPaint,
                 nightMode = nightMode,
-                drawFooter = true
+                drawFooter = true,
+                statusBarTopPx = statusBarTopPx,
+                navBarBottomPx = navBarBottomPx,
+                mushafTypeface = mushafTypeface
             )
 
             // Alpha bayangan & garis lipatan memudar lembut (fade-out) saat kertas hampir menempel rata
@@ -1204,6 +1225,58 @@ private fun clipPolygonHalfPlane(
     return result
 }
 
+/**
+ * Menggambar kaligrafi Arab ala mushaf cetak fisik tepat di atas tepi mushaf:
+ * - Pojok kanan atas mepet mushaf: nama Juz (`الجزء الأول`, dst.)
+ * - Pojok kiri atas mepet mushaf: nama Surat (`سورة الفاتحة`, dst.)
+ */
+internal fun drawMushafTopCalligraphyHeader(
+    canvas: android.graphics.Canvas,
+    pageNumber: Int,
+    pageDstRect: Rect,
+    density: Float,
+    statusBarTopPx: Float,
+    mushafTypeface: Typeface?,
+    textPaint: Paint,
+    nightMode: Boolean
+) {
+    if (pageDstRect.width() <= 0 || pageDstRect.height() <= 0) return
+
+    val juz = QuranData.juzForPage(pageNumber)
+    val surah = QuranData.surahForPage(pageNumber)
+    val juzTitle = QuranData.arabicJuzTitle(juz)
+    val surahTitle = QuranData.arabicSurahTitle(surah.number)
+
+    val prevTypeface = textPaint.typeface
+    val prevAlign = textPaint.textAlign
+    val prevSize = textPaint.textSize
+    val prevColor = textPaint.color
+
+    textPaint.typeface = mushafTypeface ?: Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+    textPaint.textSize = 18f * density
+    textPaint.color = if (nightMode) {
+        android.graphics.Color.rgb(225, 218, 198)
+    } else {
+        android.graphics.Color.rgb(62, 49, 32)
+    }
+
+    val baselineY = (pageDstRect.top - 8f * density).coerceAtLeast(statusBarTopPx + 20f * density)
+    val sideInset = 12f * density
+
+    // Pojok kanan atas mepet mushaf -> Juz
+    textPaint.textAlign = Paint.Align.RIGHT
+    canvas.drawText(juzTitle, pageDstRect.right - sideInset, baselineY, textPaint)
+
+    // Pojok kiri atas mepet mushaf -> Surat
+    textPaint.textAlign = Paint.Align.LEFT
+    canvas.drawText(surahTitle, pageDstRect.left + sideInset, baselineY, textPaint)
+
+    textPaint.typeface = prevTypeface
+    textPaint.textAlign = prevAlign
+    textPaint.textSize = prevSize
+    textPaint.color = prevColor
+}
+
 internal fun drawPageWithArabicFooter(
     canvas: android.graphics.Canvas,
     bmp: Bitmap?,
@@ -1220,7 +1293,10 @@ internal fun drawPageWithArabicFooter(
     borderPaint: Paint,
     mainTextPaint: Paint,
     nightMode: Boolean,
-    drawFooter: Boolean
+    drawFooter: Boolean,
+    statusBarTopPx: Float = 0f,
+    navBarBottomPx: Float = 0f,
+    mushafTypeface: Typeface? = null
 ) {
     // Indikator Halaman Kanan (Ganjil) vs Halaman Kiri (Genap) ala Mushaf Cetak & Aplikasi Quran Resmi:
     // - Halaman Ganjil (1, 3, 5...): Halaman Kanan -> Tumpukan 3 halaman di tepi KANAN luar, bayangan jilidan di KIRI dalam
@@ -1265,6 +1341,20 @@ internal fun drawPageWithArabicFooter(
                 nightMode = nightMode
             )
         }
+
+        // Kaligrafi Juz (kanan atas) & Surat (kiri atas) mepet bingkai atas mushaf
+        if (drawFooter) {
+            drawMushafTopCalligraphyHeader(
+                canvas = canvas,
+                pageNumber = pageNumber,
+                pageDstRect = dstRect,
+                density = density,
+                statusBarTopPx = statusBarTopPx,
+                mushafTypeface = mushafTypeface,
+                textPaint = mainTextPaint,
+                nightMode = nightMode
+            )
+        }
     } else if (drawFooter) {
         // Jika halaman sedang dirender/diunduh (misal pertama kali membuka halaman V2 1421H),
         // tampilkan keterangan halus di tengah layar agar tidak terlihat kosong
@@ -1300,7 +1390,9 @@ internal fun drawPageWithArabicFooter(
         val pillW = textWidth + padH * 2f
         val pillH = 22f * density
         val centerX = pageAreaLeft + availW * 0.5f
-        val bottomY = h - 7f * density
+        // Posisi nyaman di atas navigation bar & tetap terlihat saat kapsul kuas melayang aktif
+        val safeBottom = h - navBarBottomPx
+        val bottomY = (safeBottom - 14f * density).coerceAtLeast(pillH + 4f * density)
         val topY = bottomY - pillH
 
         pillRect.set(centerX - pillW * 0.5f, topY, centerX + pillW * 0.5f, bottomY)

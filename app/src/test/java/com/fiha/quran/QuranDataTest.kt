@@ -16,7 +16,18 @@ internal class QuranDataTest {
         assertEquals(114, sut.SURAHS.size)
         assertEquals(30, sut.JUZ_START_PAGE.size)
         assertEquals(30, sut.JUZ_HEADERS.size)
+        assertEquals(30, sut.ARABIC_JUZ_TITLES.size)
+        assertEquals(114, sut.ARABIC_SURAH_NAMES.size)
         assertEquals(144, sut.INTERLEAVED_SURAH_AND_JUZ.size)
+    }
+
+    @Test
+    fun `When querying Arabic juz and surah calligraphy titles then expected Arabic labels are returned`() {
+        assertEquals("الجزء الأول", sut.arabicJuzTitle(1))
+        assertEquals("الجزء الثلاثون", sut.arabicJuzTitle(30))
+        assertEquals("سورة الفاتحة", sut.arabicSurahTitle(1))
+        assertEquals("سورة البقرة", sut.arabicSurahTitle(2))
+        assertEquals("سورة الناس", sut.arabicSurahTitle(114))
     }
 
     @Test
