@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,6 +32,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -59,6 +61,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,6 +90,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -95,7 +100,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
+import com.fiha.quran.ui.theme.FihaQuranTheme
+import com.fiha.quran.ui.theme.applyFihaEdgeToEdge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // ============================================================================
 // 1. DESIGN SYSTEM & COLOR TOKENS (Responsif Mode Siang & Mode Malam)
@@ -128,6 +139,7 @@ object QuranColors {
 class MainActivity : ComponentActivity(), AssetDownloader.Listener {
 
     private lateinit var prefs: Prefs
+    private var refreshJob: Job? = null
     private var hasPermission by mutableStateOf(false)
     private var assetsComplete by mutableStateOf(false)
     private var availablePages by mutableIntStateOf(0)
@@ -156,7 +168,7 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
         }
 
         setContent {
-            MaterialTheme {
+            FihaQuranTheme(darkTheme = nightMode) {
                 QuranMainScreen(
                     hasPermission = hasPermission,
                     assetsComplete = assetsComplete,
@@ -177,6 +189,7 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
                         prefs.nightMode = next
                         nightMode = next
                         QuranColors.isDark = next
+                        applyFihaEdgeToEdge(next)
                     },
                     onOpenSettings = {
                         startActivity(Intent(this, SettingsActivity::class.java))
@@ -242,6 +255,7 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
         lastReadPage = prefs.lastPage
         nightMode = prefs.nightMode
         QuranColors.isDark = nightMode
+        applyFihaEdgeToEdge(nightMode)
         bookmarks = prefs.bookmarks()
 
         if (hasPermission) {
@@ -253,12 +267,13 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
                 availablePages = QuranData.TOTAL_PAGES
                 assetsComplete = true
             }
-            // Hitung detail file di background thread (IO) agar UI tidak pernah tertahan
-            kotlin.concurrent.thread(name = "FihaQuran-RefreshIO") {
+            // Hitung detail file di background coroutine (lifecycle-aware) agar UI tidak tertahan
+            refreshJob?.cancel()
+            refreshJob = lifecycleScope.launch(Dispatchers.IO) {
                 val count = Storage.availableCount()
                 val v2Complete = Storage.isV2Complete()
                 val hl = HighlightManager.listHighlightedPages()
-                runOnUiThread {
+                withContext(Dispatchers.Main) {
                     if (prefs.isV2Layout && !v2Complete) {
                         prefs.mushafLayout = Prefs.LAYOUT_CLASSIC
                     }
@@ -268,6 +283,7 @@ class MainActivity : ComponentActivity(), AssetDownloader.Listener {
                 }
             }
         } else {
+            refreshJob?.cancel()
             availablePages = 0
             assetsComplete = false
             highlightedPages = emptyList()
@@ -365,72 +381,68 @@ fun QuranMainScreen(
     var showGoToPageDialog by remember { mutableStateOf(false) }
 
     Scaffold(
-        containerColor = QuranColors.SurfacePrimary,
+        containerColor = MaterialTheme.colorScheme.surface,
+        floatingActionButton = {
+            AnimatedVisibility(visible = !isSearching && assetsComplete) {
+                ExtendedFloatingActionButton(
+                    onClick = { onOpenPage(lastReadPage) },
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Outlined.MenuBook,
+                            contentDescription = null
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "Lanjut Hal. $lastReadPage",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                )
+            }
+        },
         topBar = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(QuranColors.SurfacePrimary)
+                    .background(MaterialTheme.colorScheme.surface)
             ) {
                 // A. Top App Bar
                 if (!isSearching) {
                     TopAppBar(
                         title = {
                             Text(
-                                text = "Quran",
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Normal,
-                                color = QuranColors.TextPrimary
+                                text = "FihaQuran",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         },
                         actions = {
-                            // 1. Open Book icon - Last Read
-                            IconButton(
-                                onClick = { onOpenPage(lastReadPage) },
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.MenuBook,
-                                    contentDescription = "Terakhir Dibaca (Hal. $lastReadPage)",
-                                    tint = QuranColors.IconTint,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            // 2. Dark / Light Theme toggle icon (Minimalis di samping ikon pencarian)
-                            IconButton(
-                                onClick = onToggleNightMode,
-                                modifier = Modifier.size(40.dp)
-                            ) {
+                            // 1. Dark / Light Theme toggle icon (touch target 48dp standar M3)
+                            IconButton(onClick = onToggleNightMode) {
                                 Icon(
                                     imageVector = if (nightMode) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                                    contentDescription = if (nightMode) "Mode Terang" else "Mode Gelap",
-                                    tint = if (nightMode) Color(0xFFFFD54F) else QuranColors.IconTint,
-                                    modifier = Modifier.size(21.dp)
+                                    contentDescription = if (nightMode) "Mode terang" else "Mode gelap",
+                                    tint = if (nightMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            // 3. Search icon - Search
-                            IconButton(
-                                onClick = { isSearching = true },
-                                modifier = Modifier.size(40.dp)
-                            ) {
+                            // 2. Search icon
+                            IconButton(onClick = { isSearching = true }) {
                                 Icon(
                                     imageVector = Icons.Default.Search,
-                                    contentDescription = "Cari Surat / Halaman",
-                                    tint = QuranColors.IconTint,
-                                    modifier = Modifier.size(22.dp)
+                                    contentDescription = "Cari surat atau halaman",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            // 4. Overflow icon - Menu (Titik 3 Pojok)
+                            // 3. Overflow icon - Menu (Titik 3 Pojok)
                             Box {
-                                IconButton(
-                                    onClick = { showOverflowMenu = true },
-                                    modifier = Modifier.size(40.dp)
-                                ) {
+                                IconButton(onClick = { showOverflowMenu = true }) {
                                     Icon(
                                         imageVector = Icons.Default.MoreVert,
-                                        contentDescription = "Menu",
-                                        tint = QuranColors.IconTint,
-                                        modifier = Modifier.size(22.dp)
+                                        contentDescription = "Menu lainnya",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 DropdownMenu(
@@ -942,7 +954,8 @@ private fun SuratTabList(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(QuranColors.SurfacePrimary)
+            .background(MaterialTheme.colorScheme.surface),
+        contentPadding = PaddingValues(bottom = 88.dp)
     ) {
         items(
             items = filteredItems,
@@ -991,7 +1004,8 @@ private fun JuzTabList(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(QuranColors.SurfacePrimary)
+            .background(MaterialTheme.colorScheme.surface),
+        contentPadding = PaddingValues(bottom = 88.dp)
     ) {
         items(
             items = juzItems,
@@ -1001,7 +1015,7 @@ private fun JuzTabList(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(QuranColors.SurfacePrimary)
+                    .background(MaterialTheme.colorScheme.surface)
                     .clickable { onOpenPage(juz.page) }
             ) {
                 Row(
@@ -1010,41 +1024,47 @@ private fun JuzTabList(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = juz.juzNumber.toString(),
-                        modifier = Modifier.width(40.dp),
-                        fontSize = 18.sp,
-                        color = QuranColors.TextPrimary,
-                        textAlign = TextAlign.Center
-                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = juz.juzNumber.toString(),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
 
                     Spacer(modifier = Modifier.width(12.dp))
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = juz.title,
-                            fontSize = 16.sp,
-                            color = QuranColors.TextPrimary
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = "Mulai di Surat ${startSurah.name} (${startSurah.translation})",
                             modifier = Modifier.padding(top = 2.dp),
-                            fontSize = 13.sp,
-                            color = QuranColors.TextSecondary
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
                     Text(
-                        text = juz.page.toString(),
-                        fontSize = 14.sp,
-                        color = QuranColors.TextSecondary,
+                        text = "Hal. ${juz.page}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.End
                     )
                 }
 
                 HorizontalDivider(
                     thickness = 0.5.dp,
-                    color = QuranColors.DividerColor
+                    color = MaterialTheme.colorScheme.outlineVariant
                 )
             }
         }
@@ -1069,7 +1089,8 @@ private fun PenandaTabList(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(QuranColors.SurfacePrimary)
+            .background(MaterialTheme.colorScheme.surface),
+        contentPadding = PaddingValues(bottom = 88.dp)
     ) {
         item(key = "header_last_read") {
             JuzHeaderRow(
@@ -1315,8 +1336,9 @@ fun JuzHeaderRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(38.dp)
-            .background(QuranColors.SectionHeader)
+            .height(40.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .semantics { heading() }
             .let { mod -> if (onClick != null) mod.clickable(onClick = onClick) else mod }
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1324,16 +1346,14 @@ fun JuzHeaderRow(
     ) {
         Text(
             text = item.title,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            color = QuranColors.TextPrimary
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface
         )
         if (showPageNumber) {
             Text(
-                text = item.page.toString(),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                color = QuranColors.TextPrimary
+                text = "Hal. ${item.page}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -1347,7 +1367,7 @@ fun SurahItemRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(QuranColors.SurfacePrimary)
+            .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -1356,13 +1376,19 @@ fun SurahItemRow(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = item.number.toString(),
-                modifier = Modifier.width(40.dp),
-                fontSize = 18.sp,
-                color = QuranColors.TextPrimary,
-                textAlign = TextAlign.Center
-            )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(38.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = item.number.toString(),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.width(12.dp))
 
@@ -1371,32 +1397,34 @@ fun SurahItemRow(
             ) {
                 Text(
                     text = "Surat ${item.name} (${item.translation})",
-                    fontSize = 16.sp,
-                    color = QuranColors.TextPrimary,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${item.type} - ${item.ayahCount} ayat",
+                    text = "${item.type} • ${item.ayahCount} ayat",
                     modifier = Modifier.padding(top = 2.dp),
-                    fontSize = 13.sp,
-                    color = QuranColors.TextSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
+            Spacer(modifier = Modifier.width(8.dp))
+
             Text(
                 text = item.page.toString(),
-                fontSize = 14.sp,
-                color = QuranColors.TextSecondary,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.End
             )
         }
 
         HorizontalDivider(
             thickness = 0.5.dp,
-            color = QuranColors.DividerColor
+            color = MaterialTheme.colorScheme.outlineVariant
         )
     }
 }
@@ -1592,10 +1620,18 @@ private fun GoToPageDialog(
     )
 }
 
-@Preview(showBackground = true, backgroundColor = 0xFFFFFFFF)
+@Preview(name = "Light", showBackground = true, backgroundColor = 0xFFFAFBFD)
 @Composable
-fun QuranMainScreenPreview() {
-    MaterialTheme {
-        QuranMainScreen()
+fun QuranMainScreenLightPreview() {
+    FihaQuranTheme(darkTheme = false) {
+        QuranMainScreen(lastReadPage = 42)
+    }
+}
+
+@Preview(name = "Dark", showBackground = true, backgroundColor = 0xFF101317)
+@Composable
+fun QuranMainScreenDarkPreview() {
+    FihaQuranTheme(darkTheme = true) {
+        QuranMainScreen(lastReadPage = 42, nightMode = true)
     }
 }

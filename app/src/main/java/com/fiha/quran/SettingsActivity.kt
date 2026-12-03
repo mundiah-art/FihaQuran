@@ -11,6 +11,12 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.lifecycle.lifecycleScope
+import com.fiha.quran.ui.theme.FihaQuranTheme
+import com.fiha.quran.ui.theme.applyFihaEdgeToEdge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -107,6 +113,7 @@ import kotlinx.coroutines.launch
 class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
 
     private lateinit var prefs: Prefs
+    private var refreshJob: Job? = null
     private var pageCurlEnabled by mutableStateOf(true)
     private var nightMode by mutableStateOf(false)
     private var mushafLayout by mutableStateOf(Prefs.LAYOUT_CLASSIC)
@@ -124,7 +131,7 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
         refreshState()
 
         setContent {
-            MaterialTheme {
+            FihaQuranTheme(darkTheme = nightMode) {
                 FullScreenSettingsView(
                     pageCurlEnabled = pageCurlEnabled,
                     nightMode = nightMode,
@@ -143,6 +150,7 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
                         prefs.nightMode = enabled
                         nightMode = enabled
                         QuranColors.isDark = enabled
+                        applyFihaEdgeToEdge(enabled)
                     },
                     onSelectMushafLayout = { layout ->
                         prefs.mushafLayout = layout
@@ -225,6 +233,7 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
         nightMode = prefs.nightMode
         mushafLayout = prefs.mushafLayout
         QuranColors.isDark = nightMode
+        applyFihaEdgeToEdge(nightMode)
         hasPermission = Storage.hasPermission(this)
         downloadState = AssetDownloader.state
         if (hasPermission) {
@@ -234,11 +243,12 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
             if (Storage.quickIsV2Complete()) {
                 v2AvailablePages = QuranData.TOTAL_PAGES
             }
-            kotlin.concurrent.thread(name = "FihaQuran-SettingsIO") {
+            refreshJob?.cancel()
+            refreshJob = lifecycleScope.launch(Dispatchers.IO) {
                 val classicCnt = Storage.availableCount()
                 val v2Cnt = Storage.v2AvailableCount()
                 val hlCnt = HighlightManager.listHighlightedPages().size
-                runOnUiThread {
+                withContext(Dispatchers.Main) {
                     availablePages = classicCnt
                     v2AvailablePages = v2Cnt
                     highlightedPagesCount = hlCnt
@@ -249,6 +259,7 @@ class SettingsActivity : ComponentActivity(), AssetDownloader.Listener {
                 }
             }
         } else {
+            refreshJob?.cancel()
             availablePages = 0
             v2AvailablePages = 0
             highlightedPagesCount = 0

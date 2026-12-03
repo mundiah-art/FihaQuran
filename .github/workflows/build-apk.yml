@@ -38,6 +38,9 @@ jobs:
             echo "Pakai persistent keystore app/signing/fiha-release.jks"
           fi
 
+      - name: Run unit tests
+        run: gradle --no-daemon testDebugUnitTest
+
       - name: Build release APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}

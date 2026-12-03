@@ -10,6 +10,8 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import com.fiha.quran.ui.theme.FihaQuranTheme
+import com.fiha.quran.ui.theme.applyFihaEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -136,6 +138,7 @@ class ReaderActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        applyFihaEdgeToEdge(prefs.nightMode)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val initialPage = (savedInstanceState?.getInt(EXTRA_PAGE)
@@ -145,7 +148,7 @@ class ReaderActivity : ComponentActivity() {
         val screenWidth = resources.displayMetrics.widthPixels.coerceAtLeast(1080)
 
         setContent {
-            MaterialTheme {
+            FihaQuranTheme(darkTheme = prefs.nightMode) {
                 ReaderScreen(
                     initialPage = initialPage,
                     prefs = prefs,
@@ -160,6 +163,7 @@ class ReaderActivity : ComponentActivity() {
     private suspend fun loadBitmap(page: Int, reqWidth: Int): Bitmap? {
         bitmapCache.get(page)?.let { return it }
         return withContext(Dispatchers.IO) {
+            HighlightManager.preloadStrokes(page)
             bitmapCache.get(page)?.let { return@withContext it }
             val bmp = if (prefs.isV2Layout) {
                 QpcV2PageRenderer.loadOrRenderPage(this@ReaderActivity, page, reqWidth)

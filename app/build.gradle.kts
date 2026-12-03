@@ -9,9 +9,27 @@ plugins {
 }
 
 // Otomatis generate mipmap icons dari drawable-nodpi/ic_launcher_raw.png menggunakan Java AWT
+// Mendeklarasikan inputs/outputs agar Gradle incremental build & cache bekerja optimal.
 val generateLauncherIcons by tasks.registering {
+    val rawFile = file("src/main/res/drawable-nodpi/ic_launcher_raw.png")
+    val mipmaps = mapOf(
+        "mipmap-mdpi" to 48,
+        "mipmap-hdpi" to 72,
+        "mipmap-xhdpi" to 96,
+        "mipmap-xxhdpi" to 144,
+        "mipmap-xxxhdpi" to 192
+    )
+    inputs.file(rawFile).optional()
+    outputs.files(
+        mipmaps.keys.flatMap { dirName ->
+            listOf(
+                file("src/main/res/$dirName/ic_launcher.png"),
+                file("src/main/res/$dirName/ic_launcher_round.png")
+            )
+        }
+    )
+
     doLast {
-        val rawFile = file("src/main/res/drawable-nodpi/ic_launcher_raw.png")
         if (rawFile.exists()) {
             val srcImg = ImageIO.read(rawFile)
             fun resizeAndWrite(targetFile: File, size: Int) {
@@ -23,16 +41,6 @@ val generateLauncherIcons by tasks.registering {
                 g.dispose()
                 ImageIO.write(out, "PNG", targetFile)
             }
-            if (srcImg.width > 432) {
-                resizeAndWrite(rawFile, 432)
-            }
-            val mipmaps = mapOf(
-                "mipmap-mdpi" to 48,
-                "mipmap-hdpi" to 72,
-                "mipmap-xhdpi" to 96,
-                "mipmap-xxhdpi" to 144,
-                "mipmap-xxxhdpi" to 192
-            )
             for ((dirName, px) in mipmaps) {
                 resizeAndWrite(file("src/main/res/$dirName/ic_launcher.png"), px)
                 resizeAndWrite(file("src/main/res/$dirName/ic_launcher_round.png"), px)
@@ -140,6 +148,12 @@ android {
         checkReleaseBuilds = false
         abortOnError = false
     }
+
+    testOptions {
+        unitTests.all {
+            it.useJUnitPlatform()
+        }
+    }
 }
 
 dependencies {
@@ -151,5 +165,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended:1.7.5")
+    implementation("androidx.compose.material:material-icons-extended")
+
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

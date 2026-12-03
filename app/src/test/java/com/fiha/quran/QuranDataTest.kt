@@ -1,0 +1,62 @@
+package com.fiha.quran
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.DynamicTest.dynamicTest
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestFactory
+
+internal class QuranDataTest {
+
+    private val sut = QuranData
+
+    @Test
+    fun `When inspecting metadata then there are 114 surahs and 30 juz across 604 pages`() {
+        assertEquals(604, sut.TOTAL_PAGES)
+        assertEquals(114, sut.SURAHS.size)
+        assertEquals(30, sut.JUZ_START_PAGE.size)
+        assertEquals(30, sut.JUZ_HEADERS.size)
+        assertEquals(144, sut.INTERLEAVED_SURAH_AND_JUZ.size)
+    }
+
+    @Test
+    fun `When inspecting interleaved list then JuzHeader precedes SurahItem on the same page`() {
+        val firstItem = sut.INTERLEAVED_SURAH_AND_JUZ[0]
+        val secondItem = sut.INTERLEAVED_SURAH_AND_JUZ[1]
+
+        assertTrue(firstItem is QuranListItem.JuzHeader)
+        assertTrue(secondItem is QuranListItem.SurahItem)
+        assertEquals(1, (firstItem as QuranListItem.JuzHeader).juzNumber)
+        assertEquals(1, (secondItem as QuranListItem.SurahItem).number)
+    }
+
+    @TestFactory
+    fun `When querying surahForPage then it returns expected surah`() = listOf(
+        1 to "Al-Fatihah",
+        2 to "Al-Baqarah",
+        50 to "Ali 'Imran",
+        604 to "Al-Ikhlas",
+    ).map { (page, expectedName) ->
+        dynamicTest("page = $page -> $expectedName") {
+            val actual = sut.surahForPage(page).name
+            assertEquals(expectedName, actual)
+        }
+    }
+
+    @TestFactory
+    fun `When querying juzForPage then it returns expected juz number`() = listOf(
+        1 to 1,
+        21 to 1,
+        22 to 2,
+        122 to 7,
+        202 to 11,
+        581 to 29,
+        582 to 30,
+        604 to 30,
+    ).map { (page, expectedJuz) ->
+        dynamicTest("page = $page -> juz $expectedJuz") {
+            val actual = sut.juzForPage(page)
+            assertEquals(expectedJuz, actual)
+        }
+    }
+}

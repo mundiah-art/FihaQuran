@@ -6,6 +6,8 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -100,6 +102,17 @@ object HighlightManager {
 
     private fun pageHighlightFile(page: Int): File =
         File(highlightsDir, String.format(java.util.Locale.ROOT, "page%03d.json", page))
+
+    /**
+     * Memuat cache stabilo halaman secara asinkron di IO thread agar `getStrokes()`
+     * di UI thread tidak pernah memblokir render halaman.
+     */
+    suspend fun preloadStrokes(page: Int) {
+        if (memoryCache.containsKey(page)) return
+        withContext(Dispatchers.IO) {
+            getStrokes(page)
+        }
+    }
 
     @Synchronized
     fun getStrokes(page: Int): List<BrushStroke> {
