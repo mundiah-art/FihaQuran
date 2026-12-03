@@ -11,6 +11,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -90,12 +91,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -414,7 +420,7 @@ fun QuranMainScreen(
                     TopAppBar(
                         title = {
                             Text(
-                                text = "FihaQuran",
+                                text = "Quran",
                                 style = MaterialTheme.typography.titleLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -963,6 +969,7 @@ private fun SuratTabList(
                 when (item) {
                     is QuranListItem.JuzHeader -> "juz_${item.juzNumber}_${item.page}_${item.title}"
                     is QuranListItem.SurahItem -> "surah_${item.number}"
+                    is QuranListItem.RubAlHizbItem -> "rub_${item.rub}"
                 }
             }
         ) { item ->
@@ -975,28 +982,51 @@ private fun SuratTabList(
                     item = item,
                     onClick = { onOpenPage(item.page) }
                 )
+                is QuranListItem.RubAlHizbItem -> Unit
             }
         }
     }
 }
 
 // ============================================================================
-// TAB 1: "JUZ'" (30 Juz beserta daftar surat di setiap Juz)
+// TAB 1: "JUZ'" (30 Juz beserta 240 Rub' al-Hizb: ● Hizb, ◔ 1/4, ◑ 1/2, ◕ 3/4)
 // ============================================================================
 @Composable
 private fun JuzTabList(
     searchQuery: String,
     onOpenPage: (Int) -> Unit
 ) {
+    val context = LocalContext.current
+    val allRubItems = remember(context) { QuranData.loadRubAlHizb(context) }
+    val mushafArabicFont = remember { FontFamily(Font(R.font.mushaf_arabic)) }
     val q = searchQuery.trim().lowercase()
-    val juzItems = remember(q) {
-        if (q.isEmpty()) {
-            QuranData.JUZ_HEADERS
-        } else {
-            QuranData.JUZ_HEADERS.filter {
-                it.title.lowercase().contains(q) ||
-                    it.juzNumber.toString() == q ||
-                    it.page.toString() == q
+
+    val flatItems = remember(allRubItems, q) {
+        val grouped = allRubItems.groupBy { it.juz }
+        buildList<QuranListItem> {
+            for (header in QuranData.JUZ_HEADERS) {
+                val rubList = grouped[header.juzNumber].orEmpty()
+                val headerMatches = q.isEmpty() ||
+                    header.title.lowercase().contains(q) ||
+                    header.juzNumber.toString() == q ||
+                    header.page.toString() == q
+                val matchedRubs = if (headerMatches) {
+                    rubList
+                } else {
+                    rubList.filter { item ->
+                        val surah = QuranData.surahByNumber(item.surahNumber)
+                        item.page.toString() == q ||
+                            item.hizb.toString() == q ||
+                            item.arabicSnippet.contains(q) ||
+                            surah.name.lowercase().contains(q) ||
+                            surah.translation.lowercase().contains(q) ||
+                            "ayat ${item.ayahNumber}".contains(q)
+                    }
+                }
+                if (matchedRubs.isNotEmpty() || (q.isEmpty())) {
+                    add(header)
+                    addAll(matchedRubs)
+                }
             }
         }
     }
@@ -1008,66 +1038,162 @@ private fun JuzTabList(
         contentPadding = PaddingValues(bottom = 88.dp)
     ) {
         items(
-            items = juzItems,
-            key = { "juz_only_${it.juzNumber}" }
-        ) { juz ->
-            val startSurah = QuranData.surahForPage(juz.page)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .clickable { onOpenPage(juz.page) }
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = juz.juzNumber.toString(),
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.width(12.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = juz.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Mulai di Surat ${startSurah.name} (${startSurah.translation})",
-                            modifier = Modifier.padding(top = 2.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    Text(
-                        text = "Hal. ${juz.page}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.End
-                    )
+            items = flatItems,
+            key = { item ->
+                when (item) {
+                    is QuranListItem.JuzHeader -> "juz_tab_hdr_${item.juzNumber}"
+                    is QuranListItem.RubAlHizbItem -> "juz_tab_rub_${item.rub}"
+                    is QuranListItem.SurahItem -> "juz_tab_surah_${item.number}"
                 }
+            }
+        ) { item ->
+            when (item) {
+                is QuranListItem.JuzHeader -> JuzHeaderRow(
+                    item = item,
+                    showPageNumber = true,
+                    onClick = { onOpenPage(item.page) }
+                )
+                is QuranListItem.RubAlHizbItem -> RubAlHizbRow(
+                    item = item,
+                    arabicFont = mushafArabicFont,
+                    onClick = { onOpenPage(item.page) }
+                )
+                is QuranListItem.SurahItem -> Unit
+            }
+        }
+    }
+}
 
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant
+/**
+ * Indikator Pie Chart Rub' al-Hizb di sisi kiri tiap baris Tab Juz':
+ * - quarter == 0: Lingkaran penuh biru dengan nomor Hizb (1..60) di tengah ([● 1])
+ * - quarter == 1: 1/4 lingkaran biru ([◔] Rub')
+ * - quarter == 2: 1/2 lingkaran biru ([◑] Nisf)
+ * - quarter == 3: 3/4 lingkaran biru ([◕] Thalathah Arba')
+ */
+@Composable
+private fun HizbQuarterIndicator(
+    hizb: Int,
+    quarter: Int,
+    modifier: Modifier = Modifier
+) {
+    val fillColor = MaterialTheme.colorScheme.primary
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val onFillColor = MaterialTheme.colorScheme.onPrimary
+
+    Box(
+        modifier = modifier.size(38.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = 1.5.dp.toPx()
+            val inset = strokePx * 0.5f
+            val arcSize = androidx.compose.ui.geometry.Size(
+                width = size.width - strokePx,
+                height = size.height - strokePx
+            )
+            val topLeft = androidx.compose.ui.geometry.Offset(inset, inset)
+
+            if (quarter == 0) {
+                drawCircle(color = fillColor)
+            } else {
+                drawCircle(color = trackColor)
+                val sweep = when (quarter) {
+                    1 -> 90f
+                    2 -> 180f
+                    else -> 270f
+                }
+                drawArc(
+                    color = fillColor,
+                    startAngle = -90f,
+                    sweepAngle = sweep,
+                    useCenter = true,
+                    topLeft = topLeft,
+                    size = arcSize
+                )
+                drawCircle(
+                    color = fillColor,
+                    radius = (size.minDimension - strokePx) * 0.5f,
+                    style = Stroke(width = strokePx)
                 )
             }
         }
+        if (quarter == 0) {
+            Text(
+                text = hizb.toString(),
+                style = MaterialTheme.typography.labelLarge,
+                color = onFillColor,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun RubAlHizbRow(
+    item: QuranListItem.RubAlHizbItem,
+    arabicFont: FontFamily,
+    onClick: () -> Unit
+) {
+    val surah = remember(item.surahNumber) { QuranData.surahByNumber(item.surahNumber) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            HizbQuarterIndicator(
+                hizb = item.hizb,
+                quarter = item.quarter
+            )
+
+            Spacer(modifier = Modifier.width(14.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.arabicSnippet,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = arabicFont,
+                        fontSize = 18.sp,
+                        lineHeight = 26.sp,
+                        textDirection = TextDirection.Rtl
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "Surat ${surah.name}, Ayat ${item.ayahNumber}",
+                    modifier = Modifier.padding(top = 2.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Text(
+                text = item.page.toString(),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.End
+            )
+        }
+
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant
+        )
     }
 }
 

@@ -31,6 +31,16 @@ internal class QuranDataTest {
     }
 
     @Test
+    fun `When inspecting fallback Rub al-Hizb data then Juz 1 has 8 quarters across Hizb 1 and Hizb 2`() {
+        val juz1 = sut.FALLBACK_RUB_PREVIEW.filter { it.juz == 1 }
+        assertEquals(8, juz1.size)
+        assertEquals(listOf(0, 1, 2, 3, 0, 1, 2, 3), juz1.map { it.quarter })
+        assertEquals(listOf(1, 1, 1, 1, 2, 2, 2, 2), juz1.map { it.hizb })
+        assertEquals(1, juz1.first().page)
+        assertEquals(19, juz1.last().page)
+    }
+
+    @Test
     fun `When inspecting interleaved list then JuzHeader precedes SurahItem on the same page`() {
         val firstItem = sut.INTERLEAVED_SURAH_AND_JUZ[0]
         val secondItem = sut.INTERLEAVED_SURAH_AND_JUZ[1]

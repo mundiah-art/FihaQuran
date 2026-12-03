@@ -1,5 +1,8 @@
 package com.fiha.quran
 
+import android.content.Context
+import org.json.JSONArray
+
 sealed interface QuranListItem {
     data class JuzHeader(
         val juzNumber: Int,
@@ -14,6 +17,20 @@ sealed interface QuranListItem {
         val type: String,
         val ayahCount: Int,
         val page: Int
+    ) : QuranListItem
+
+    /**
+     * Penanda 240 Rub' al-Hizb (60 Hizb x 4 bagian: 0 = Awal Hizb, 1 = 1/4, 2 = 1/2, 3 = 3/4).
+     */
+    data class RubAlHizbItem(
+        val rub: Int,
+        val juz: Int,
+        val hizb: Int,
+        val quarter: Int,
+        val surahNumber: Int,
+        val ayahNumber: Int,
+        val page: Int,
+        val arabicSnippet: String
     ) : QuranListItem
 }
 
@@ -258,4 +275,57 @@ object QuranData {
 
     fun arabicSurahTitle(surahNumber: Int): String =
         "سورة ${ARABIC_SURAH_NAMES[(surahNumber - 1).coerceIn(0, ARABIC_SURAH_NAMES.lastIndex)]}"
+
+    @Volatile
+    private var cachedRubAlHizb: List<QuranListItem.RubAlHizbItem>? = null
+
+    fun surahByNumber(surahNumber: Int): QuranListItem.SurahItem =
+        SURAHS[(surahNumber - 1).coerceIn(0, SURAHS.lastIndex)]
+
+    fun parseRubAlHizbJson(json: String): List<QuranListItem.RubAlHizbItem> {
+        val arr = JSONArray(json)
+        val list = ArrayList<QuranListItem.RubAlHizbItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            list.add(
+                QuranListItem.RubAlHizbItem(
+                    rub = o.getInt("rub"),
+                    juz = o.getInt("juz"),
+                    hizb = o.getInt("hizb"),
+                    quarter = o.getInt("quarter"),
+                    surahNumber = o.getInt("surah"),
+                    ayahNumber = o.getInt("ayah"),
+                    page = o.getInt("page"),
+                    arabicSnippet = o.getString("text")
+                )
+            )
+        }
+        return list
+    }
+
+    fun loadRubAlHizb(context: Context): List<QuranListItem.RubAlHizbItem> {
+        cachedRubAlHizb?.let { return it }
+        return synchronized(this) {
+            cachedRubAlHizb?.let { return it }
+            val loaded = runCatching {
+                context.assets.open("rub_al_hizb.json").bufferedReader().use { it.readText() }
+            }.mapCatching { parseRubAlHizbJson(it) }
+                .getOrElse { FALLBACK_RUB_PREVIEW }
+            cachedRubAlHizb = loaded
+            loaded
+        }
+    }
+
+    /** Data sampel Juz 1 & awal Juz 2 untuk fallback / Compose Preview. */
+    val FALLBACK_RUB_PREVIEW: List<QuranListItem.RubAlHizbItem> = listOf(
+        QuranListItem.RubAlHizbItem(1, 1, 1, 0, 1, 1, 1, "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ"),
+        QuranListItem.RubAlHizbItem(2, 1, 1, 1, 2, 26, 5, "إِنَّ اللَّهَ لَا يَسْتَحْيِي أَنْ..."),
+        QuranListItem.RubAlHizbItem(3, 1, 1, 2, 2, 44, 7, "أَتَأْمُرُونَ النَّاسَ بِالْبِرِّ..."),
+        QuranListItem.RubAlHizbItem(4, 1, 1, 3, 2, 60, 9, "وَإِذِ اسْتَسْقَىٰ مُوسَىٰ لِقَوْمِهِ..."),
+        QuranListItem.RubAlHizbItem(5, 1, 2, 0, 2, 75, 11, "أَفَتَطْمَعُونَ أَنْ يُؤْمِنُوا لَكُمْ..."),
+        QuranListItem.RubAlHizbItem(6, 1, 2, 1, 2, 92, 14, "وَلَقَدْ جَاءَكُمْ مُوسَىٰ..."),
+        QuranListItem.RubAlHizbItem(7, 1, 2, 2, 2, 106, 17, "مَا نَنْسَخْ مِنْ آيَةٍ أَوْ نُنْسِهَا..."),
+        QuranListItem.RubAlHizbItem(8, 1, 2, 3, 2, 124, 19, "وَإِذِ ابْتَلَىٰ إِبْرَاهِيمَ رَبُّهُ..."),
+        QuranListItem.RubAlHizbItem(9, 2, 3, 0, 2, 142, 22, "سَيَقُولُ السُّفَهَاءُ مِنَ النَّاسِ..."),
+    )
 }

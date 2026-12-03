@@ -1260,14 +1260,20 @@ internal fun drawMushafTopCalligraphyHeader(
         android.graphics.Color.rgb(62, 49, 32)
     }
 
-    val baselineY = (pageDstRect.top - 8f * density).coerceAtLeast(statusBarTopPx + 20f * density)
+    val gapTop = statusBarTopPx
+    val gapBottom = pageDstRect.top.toFloat()
+    val minCenterY = gapTop + 14f * density
+    val maxCenterY = (gapBottom - 12f * density).coerceAtLeast(minCenterY)
+    val centerY = ((gapTop + gapBottom) * 0.5f).coerceIn(minCenterY, maxCenterY)
+    val fm = textPaint.fontMetrics
+    val baselineY = centerY - (fm.ascent + fm.descent) * 0.5f
     val sideInset = 12f * density
 
-    // Pojok kanan atas mepet mushaf -> Juz
+    // Pojok kanan atas -> Juz (di tengah antara status bar & baris pertama mushaf)
     textPaint.textAlign = Paint.Align.RIGHT
     canvas.drawText(juzTitle, pageDstRect.right - sideInset, baselineY, textPaint)
 
-    // Pojok kiri atas mepet mushaf -> Surat
+    // Pojok kiri atas -> Surat (di tengah antara status bar & baris pertama mushaf)
     textPaint.textAlign = Paint.Align.LEFT
     canvas.drawText(surahTitle, pageDstRect.left + sideInset, baselineY, textPaint)
 
@@ -1368,55 +1374,93 @@ internal fun drawPageWithArabicFooter(
     }
 
     if (drawFooter) {
-        val (juz, pageInJuz) = pageInJuzTwenty(pageNumber)
-        val maxInJuz = juzPageBounds(juz).maxPageInJuz
-        val totalArabic = pageNumber.toArabicDigits()
-        val juzPageArabic = pageInJuz.toArabicDigits()
-        val juzMaxArabic = maxInJuz.toArabicDigits()
-        val juzNumArabic = juz.toArabicDigits()
-        val sideLabel = if (isRightPage) "يمين" else "يسار"
-
-        val labelText = "$totalArabic   •   جُزْء $juzNumArabic  ( $juzPageArabic / $juzMaxArabic )   •   $sideLabel"
-
-        mainTextPaint.textSize = 13f * density
-        mainTextPaint.color = if (nightMode) {
-            android.graphics.Color.rgb(230, 225, 210)
-        } else {
-            android.graphics.Color.rgb(45, 38, 28)
-        }
-
-        val textWidth = mainTextPaint.measureText(labelText)
-        val padH = 13f * density
-        val pillW = textWidth + padH * 2f
-        val pillH = 22f * density
-        val centerX = pageAreaLeft + availW * 0.5f
-        // Posisi nyaman di atas navigation bar & tetap terlihat saat kapsul kuas melayang aktif
-        val safeBottom = h - navBarBottomPx
-        val bottomY = (safeBottom - 14f * density).coerceAtLeast(pillH + 4f * density)
-        val topY = bottomY - pillH
-
-        pillRect.set(centerX - pillW * 0.5f, topY, centerX + pillW * 0.5f, bottomY)
-
-        pillPaint.shader = null
-        pillPaint.color = if (nightMode) {
-            android.graphics.Color.argb(215, 28, 28, 30)
-        } else {
-            android.graphics.Color.argb(230, 244, 238, 223)
-        }
-        borderPaint.color = if (nightMode) {
-            android.graphics.Color.argb(110, 190, 175, 140)
-        } else {
-            android.graphics.Color.argb(140, 175, 158, 125)
-        }
-
-        val radius = pillH * 0.5f
-        canvas.drawRoundRect(pillRect, radius, radius, pillPaint)
-        canvas.drawRoundRect(pillRect, radius, radius, borderPaint)
-
-        val fm = mainTextPaint.fontMetrics
-        val textBaseline = pillRect.centerY() - (fm.ascent + fm.descent) * 0.5f
-        canvas.drawText(labelText, centerX, textBaseline, mainTextPaint)
+        drawMushafFooterCapsule(
+            canvas = canvas,
+            pageNumber = pageNumber,
+            pageBottomPx = if (bmp != null) dstRect.bottom.toFloat() else (h * 0.84f),
+            centerX = pageAreaLeft + availW * 0.5f,
+            h = h,
+            density = density,
+            navBarBottomPx = navBarBottomPx,
+            pillRect = pillRect,
+            pillPaint = pillPaint,
+            borderPaint = borderPaint,
+            mainTextPaint = mainTextPaint,
+            nightMode = nightMode
+        )
     }
+}
+
+/**
+ * Menggambar kapsul nomor halaman + Juz + يمين/يسار di tengah-tengah antara baris terakhir mushaf
+ * dan batas bawah aman layar (di atas navigation bar), sehingga mudah dibaca dan tidak tertutup
+ * kapsul kuas stabilo.
+ */
+internal fun drawMushafFooterCapsule(
+    canvas: android.graphics.Canvas,
+    pageNumber: Int,
+    pageBottomPx: Float,
+    centerX: Float,
+    h: Float,
+    density: Float,
+    navBarBottomPx: Float,
+    pillRect: RectF,
+    pillPaint: Paint,
+    borderPaint: Paint,
+    mainTextPaint: Paint,
+    nightMode: Boolean
+) {
+    val isRightPage = (pageNumber % 2 == 1)
+    val (juz, pageInJuz) = pageInJuzTwenty(pageNumber)
+    val maxInJuz = juzPageBounds(juz).maxPageInJuz
+    val totalArabic = pageNumber.toArabicDigits()
+    val juzPageArabic = pageInJuz.toArabicDigits()
+    val juzMaxArabic = maxInJuz.toArabicDigits()
+    val juzNumArabic = juz.toArabicDigits()
+    val sideLabel = if (isRightPage) "يمين" else "يسار"
+
+    val labelText = "$totalArabic   •   جُزْء $juzNumArabic  ( $juzPageArabic / $juzMaxArabic )   •   $sideLabel"
+
+    mainTextPaint.textSize = 13f * density
+    mainTextPaint.color = if (nightMode) {
+        android.graphics.Color.rgb(230, 225, 210)
+    } else {
+        android.graphics.Color.rgb(45, 38, 28)
+    }
+
+    val textWidth = mainTextPaint.measureText(labelText)
+    val padH = 13f * density
+    val pillW = textWidth + padH * 2f
+    val pillH = 22f * density
+
+    val safeBottom = h - navBarBottomPx
+    val minCenterY = pageBottomPx + pillH * 0.5f + 6f * density
+    val maxCenterY = (safeBottom - pillH * 0.5f - 10f * density).coerceAtLeast(minCenterY)
+    val centerY = ((pageBottomPx + safeBottom) * 0.5f).coerceIn(minCenterY, maxCenterY)
+    val topY = centerY - pillH * 0.5f
+    val bottomY = centerY + pillH * 0.5f
+
+    pillRect.set(centerX - pillW * 0.5f, topY, centerX + pillW * 0.5f, bottomY)
+
+    pillPaint.shader = null
+    pillPaint.color = if (nightMode) {
+        android.graphics.Color.argb(215, 28, 28, 30)
+    } else {
+        android.graphics.Color.argb(230, 244, 238, 223)
+    }
+    borderPaint.color = if (nightMode) {
+        android.graphics.Color.argb(110, 190, 175, 140)
+    } else {
+        android.graphics.Color.argb(140, 175, 158, 125)
+    }
+
+    val radius = pillH * 0.5f
+    canvas.drawRoundRect(pillRect, radius, radius, pillPaint)
+    canvas.drawRoundRect(pillRect, radius, radius, borderPaint)
+
+    val fm = mainTextPaint.fontMetrics
+    val textBaseline = pillRect.centerY() - (fm.ascent + fm.descent) * 0.5f
+    canvas.drawText(labelText, centerX, textBaseline, mainTextPaint)
 }
 
 /**

@@ -540,7 +540,7 @@ private fun ReaderScreen(
                 .align(if (pillAtTop) Alignment.TopCenter else Alignment.BottomCenter)
                 .let { mod ->
                     if (pillAtTop) mod.statusBarsPadding().padding(top = 8.dp)
-                    else mod.navigationBarsPadding().padding(bottom = 46.dp)
+                    else mod.navigationBarsPadding().padding(bottom = 4.dp)
                 }
                 .offset {
                     IntOffset(pillDragOffset.x.roundToInt(), pillDragOffset.y.roundToInt())
@@ -954,8 +954,23 @@ private fun MushafPageView(
     val densityObj = LocalDensity.current
     val density = densityObj.density
     val statusBarTopPx = WindowInsets.statusBars.getTop(densityObj).toFloat()
+    val navBarBottomPx = WindowInsets.navigationBars.getBottom(densityObj).toFloat()
     val mushafTypeface = remember(context) { QpcV2PageRenderer.ensureMushafTypeface(context) }
     val headerTextPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val footerPillPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val footerBorderPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1f * density
+        }
+    }
+    val footerMainTextPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD)
+        }
+    }
+    val pillRect = remember { android.graphics.RectF() }
     val cached = remember(pageNumber) { getCachedBitmap(pageNumber) }
     val bitmap by produceState<Bitmap?>(initialValue = cached, key1 = pageNumber) {
         if (value == null) {
@@ -1191,36 +1206,24 @@ private fun MushafPageView(
                             nightMode = nightMode
                         )
                     }
+                    drawMushafFooterCapsule(
+                        canvas = nativeCanvas,
+                        pageNumber = pageNumber,
+                        pageBottomPx = dstRect.bottom.toFloat(),
+                        centerX = pageAreaLeft + availW * 0.5f,
+                        h = h,
+                        density = density,
+                        navBarBottomPx = navBarBottomPx,
+                        pillRect = pillRect,
+                        pillPaint = footerPillPaint,
+                        borderPaint = footerBorderPaint,
+                        mainTextPaint = footerMainTextPaint,
+                        nightMode = nightMode
+                    )
                 }
             }
         } else {
             CircularProgressIndicator(color = QuranColors.PrimaryAccent)
-        }
-
-        // Nomor Halaman Angka Arab di Bawah Tengah Mushaf (aman di atas nav bar & terlihat saat mode kuas)
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 14.dp)
-                .background(
-                    color = if (nightMode) Color(0xD71C1C1E) else Color(0xE6F4EEDF),
-                    shape = RoundedCornerShape(12.dp)
-                )
-                .border(
-                    width = 1.dp,
-                    color = if (nightMode) Color(0x6EBEAF8C) else Color(0x8CAF9E7D),
-                    shape = RoundedCornerShape(12.dp)
-                )
-                .padding(horizontal = 13.dp, vertical = 2.dp)
-        ) {
-            Text(
-                text = arabicFooter,
-                fontSize = 13.5.sp,
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Bold,
-                color = if (nightMode) Color(0xFFE6E1D2) else Color(0xFF2D261C)
-            )
         }
     }
 }
