@@ -1,12 +1,12 @@
-### Apa yang Baru di FihaQuran v1.7.1
+### Apa yang Baru di FihaQuran v1.8.0
 
-• **✨ Sensasi Menyibak Lembaran Mushaf Cepat (Slider 1–20 Halaman per Juz)**:
-  Mencari halaman di dalam Juz kini terasa seperti membuka mushaf cetak sungguhan! Geser *slider* halaman **1 sampai 20 per Juz** di bagian bawah layar untuk merasakan efek lembaran kertas yang tersibak berurutan mengikuti gerakan jari Anda, atau meluncur mulus pada mode geser klasik—lengkap dengan penomoran **20 halaman penuh yang seragam di setiap Juz (Juz 1–29)** serta persentase progres Juz untuk membantu target *muraja'ah* para penghafal Al-Qur'an.
-• **📖 Ayunan Kertas 3D Lebih Hidup & Mendarat Halus**:
-  Gerakan membalik halaman kini dirancang mengikuti kelenturan kertas asli—nyaman ditarik lurus dari bagian tengah halaman maupun dilipat dari sudut, serta menutup dengan sangat lembut tanpa kesan patah di ujung halaman.
-• **📚 Visual Tumpukan Lembaran & Lipatan Tengah Buku (Halaman Kanan & Kiri)**:
-  Mudah mengenali posisi halaman kanan (ganjil / `يمين`) dan halaman kiri (genap / `يسار`) seperti memegang buku mushaf terbuka, lengkap dengan detail tumpukan 3 lembar halaman di tepi luar dan bayangan lipatan jilidan di sisi tengah.
-• **🎯 Deteksi Ayat Mirip (Mutasyabihat) Lebih Fokus & Database 6.236 Ayat Lengkap**:
-  Pencocokan ayat yang mirip dari kata yang Anda stabilo kini otomatis disaring hanya untuk kemiripan tinggi (**minimal 50%**) agar hasilnya tepat sasaran, ditambah pembaruan database teks lokal menjadi **100% utuh (6.236 ayat)** termasuk ayat-ayat di penghujung halaman.
-• **🕌 Penyempurnaan Tampilan & Kaligrafi Nomor Ayat V2 1421H Madani**:
-  Posisi halaman mushaf kini presisi di tengah layar, angka di dalam penanda ayat Mushaf V2 1421H tampil anggun dengan font kaligrafi Arab mushaf, serta kartu pilihan tipe mushaf di menu Pengaturan tampil sejajar dan rapi.
+• **🕌 Kaligrafi Juz & Surat di Atas Mushaf (Seperti Mushaf Cetak)**:
+  Saat membaca, kini tampil nama **Juz** di pojok kanan atas dan nama **Surat** di pojok kiri atas dengan kaligrafi Arab, diposisikan rapi di tengah antara status bar dan baris pertama mushaf.
+• **📖 Kapsul Halaman Lebih Nyaman Dibaca & Tetap Terlihat Saat Mode Stabilo**:
+  Penunjuk nomor halaman, progres Juz, serta posisi halaman kanan (`يمين`) / kiri (`يسار`) kini berada di posisi tengah yang lega di bawah mushaf, dan tetap terlihat jelas bahkan saat kapsul kuas stabilo aktif.
+• **🥧 Tab Juz' Lengkap dengan Pembagian Rub' al-Hizb (240 Penanda)**:
+  Tab **JUZ'** kini menampilkan daftar lengkap 30 Juz beserta pembagian **Hizb & Rub' al-Hizb** (lingkaran penuh + nomor Hizb, `1/4`, `1/2`, `3/4`), lengkap dengan potongan awal ayat Arab, nama Surat & nomor Ayat, serta halaman mushafnya.
+• **🎨 Tampilan Material 3 Lebih Segar & Mendukung Edge-to-Edge**:
+  Layar utama, pengaturan, dan pembaca mushaf kini menggunakan tema Material 3 yang konsisten di mode terang maupun gelap, tombol **Lanjut Baca** mengambang di beranda, serta tampilan layar penuh hingga ke balik status bar dan navigation bar.
+• **⚡ Lebih Ringan & Stabil**:
+  Memuat coretan stabilo di latar belakang agar membalik halaman tetap mulus, serta berbagai optimasi internal dan unit test untuk menjaga keandalan data Al-Qur'an.
