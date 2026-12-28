@@ -1,12 +1,12 @@
-### Apa yang Baru di FihaQuran v1.8.0
+### Update Penting — Apa yang Baru di FihaQuran v1.9.0
 
-• **🕌 Kaligrafi Juz & Surat di Atas Mushaf (Seperti Mushaf Cetak)**:
-  Saat membaca, kini tampil nama **Juz** di pojok kanan atas dan nama **Surat** di pojok kiri atas dengan kaligrafi Arab, diposisikan rapi di tengah antara status bar dan baris pertama mushaf.
-• **📖 Kapsul Halaman Lebih Nyaman Dibaca & Tetap Terlihat Saat Mode Stabilo**:
-  Penunjuk nomor halaman, progres Juz, serta posisi halaman kanan (`يمين`) / kiri (`يسار`) kini berada di posisi tengah yang lega di bawah mushaf, dan tetap terlihat jelas bahkan saat kapsul kuas stabilo aktif.
-• **🥧 Tab Juz' Lengkap dengan Pembagian Rub' al-Hizb (240 Penanda)**:
-  Tab **JUZ'** kini menampilkan daftar lengkap 30 Juz beserta pembagian **Hizb & Rub' al-Hizb** (lingkaran penuh + nomor Hizb, `1/4`, `1/2`, `3/4`), lengkap dengan potongan awal ayat Arab, nama Surat & nomor Ayat, serta halaman mushafnya.
-• **🎨 Tampilan Material 3 Lebih Segar & Mendukung Edge-to-Edge**:
-  Layar utama, pengaturan, dan pembaca mushaf kini menggunakan tema Material 3 yang konsisten di mode terang maupun gelap, tombol **Lanjut Baca** mengambang di beranda, serta tampilan layar penuh hingga ke balik status bar dan navigation bar.
-• **⚡ Lebih Ringan & Stabil**:
-  Memuat coretan stabilo di latar belakang agar membalik halaman tetap mulus, serta berbagai optimasi internal dan unit test untuk menjaga keandalan data Al-Qur'an.
+• **📖 Balik Halaman Jauh Lebih Lancar & Responsif (Sekali Geser Langsung Kebalik)**:
+  Perbaikan menyeluruh pada responsivitas gestur balik halaman (*Page Curl*): geseran dari tepi maupun tengah layar kini langsung berpindah dalam 1× tarikan, animasi bisa langsung dilanjutkan saat membalik beberapa halaman beruntun tanpa sentuhan terbuang, serta penghapusan alokasi berulang di Canvas agar animasi tetap mulus 60–120fps.
+• **📚 Referensi Mutasyabihat Kini Memakai 9 Kitab Klasik + Rujukan Huffaz**:
+  Panel **Ayat Mirip (Mutasyabihat)** kini merujuk pada **9 kitab klasik mutasyabihat** (*al-Abbad, al-Kisa'i, Hidayatul Murtab, Fathurrahman, Durratut Tanzil, Milak at-Ta'wil, Kasyful Ma'ani, al-Kirmani, al-Buhairi*) beserta **Rujukan Kitab Huffaz**, didukung database SQLite terindeks (`mutashabihat.db`) yang jauh lebih cepat dan hemat RAM, lengkap dengan **Mode Full Mutasyabihat** (ketuk langsung ayat bertanda di halaman mushaf).
+• **✨ Tampilan Mushaf Lebih Bersih & Estetis**:
+  Tombol toggle **Mode Full Mutasyabihat** kini disatukan rapi sebagai ikon kompak di Top Bar (tidak lagi melayang permanen di atas mushaf), sehingga saat membaca halaman mushaf tampil bersih penuh layaknya mushaf cetak.
+• **⚡ Optimasi Performa, Memori & Keamanan Data**:
+  - Menghapus operasi baca disk sinkron di UI thread saat menggulir, membalik halaman, dan menggunakan slider Juz.
+  - Caching poligon kuas stabilo organik, *DashPathEffect*, dan bayangan jilidan buku untuk menekan beban CPU/GC saat animasi.
+  - Penyimpanan coretan stabilo kini memakai *atomic write* (`.tmp` → `renameTo`) agar lebih aman dari korup, serta penghematan RAM hingga 4× pada analisis tata letak halaman.

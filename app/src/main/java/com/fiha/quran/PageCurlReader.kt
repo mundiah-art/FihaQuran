@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -42,6 +43,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.floor
@@ -51,7 +53,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val InvertAndroidFilter = ColorMatrixColorFilter(
+internal val InvertAndroidFilter = ColorMatrixColorFilter(
     floatArrayOf(
         -1f, 0f, 0f, 0f, 255f,
         0f, -1f, 0f, 0f, 255f,
@@ -98,6 +100,9 @@ fun InteractivePageCurlReader(
     highlightVersion: Int,
     onHighlightsModified: () -> Unit,
     onStrokeSelected: (HighlightManager.BrushStroke) -> Unit = {},
+    fullMutashabihatMode: Boolean = false,
+    mutashabihatOverlayVersion: Int = 0,
+    onMarkedVerseTapped: (String) -> Unit = {},
     getCachedBitmap: (Int) -> Bitmap?,
     loadPageBitmap: suspend (Int) -> Bitmap?,
     onPageChanged: (Int) -> Unit,
@@ -127,6 +132,8 @@ fun InteractivePageCurlReader(
     // setiap kali slider mengirim perubahan angka mikro!
     val latestIsScrubbing by rememberUpdatedState(isScrubbing)
     val latestScrubTargetFloat by rememberUpdatedState(scrubTargetPageFloat)
+    val latestFullMutashabihat by rememberUpdatedState(fullMutashabihatMode)
+    val latestOnMarkedVerseTapped by rememberUpdatedState(onMarkedVerseTapped)
 
     // Sinkronkan posisi visual saat berpindah halaman secara normal (di luar scrubbing)
     LaunchedEffect(currentPage, isScrubbing) {
@@ -235,10 +242,14 @@ fun InteractivePageCurlReader(
         }
     }
 
-    val activeCenterPage = if (isRiffleActive) {
-        riffleVisualPage.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES)
-    } else {
-        currentPage
+    val activeCenterPage by remember(currentPage) {
+        derivedStateOf {
+            if (isRiffleActive) {
+                riffleVisualPage.roundToInt().coerceIn(1, QuranData.TOTAL_PAGES)
+            } else {
+                currentPage
+            }
+        }
     }
 
     val currBitmap = remember(currentPage, cacheVersion) { getCachedBitmap(currentPage) }
@@ -249,41 +260,62 @@ fun InteractivePageCurlReader(
         if (currentPage > 1) getCachedBitmap(currentPage - 1) else null
     }
 
-    // Ambil daftar coretan stabilo untuk halaman saat ini & halaman tetangga
-    val currStrokes = remember(currentPage, highlightVersion) {
-        HighlightManager.getStrokes(currentPage)
+    // Ambil daftar coretan stabilo dari cache memori tanpa Disk I/O di UI thread
+    val currStrokes = remember(currentPage, highlightVersion, cacheVersion) {
+        HighlightManager.getCachedStrokes(currentPage).orEmpty()
     }
-    val nextStrokes = remember(currentPage, highlightVersion) {
-        if (currentPage < QuranData.TOTAL_PAGES) HighlightManager.getStrokes(currentPage + 1) else emptyList()
+    val nextStrokes = remember(currentPage, highlightVersion, cacheVersion) {
+        if (currentPage < QuranData.TOTAL_PAGES) HighlightManager.getCachedStrokes(currentPage + 1).orEmpty() else emptyList()
     }
-    val prevStrokes = remember(currentPage, highlightVersion) {
-        if (currentPage > 1) HighlightManager.getStrokes(currentPage - 1) else emptyList()
+    val prevStrokes = remember(currentPage, highlightVersion, cacheVersion) {
+        if (currentPage > 1) HighlightManager.getCachedStrokes(currentPage - 1).orEmpty() else emptyList()
     }
 
     // Live preview titik sapuan jari saat pengguna sedang menarik kuas stabilo
     val activeBrushRawPoints = remember { mutableStateListOf<Pair<Float, Float>>() }
     var livePreviewStroke by remember { mutableStateOf<HighlightManager.BrushStroke?>(null) }
 
-    // Preload ringan non-blocking untuk halaman yang sedang dilewati saat baca maupun saat riffling
+    // Preload ringan non-blocking untuk halaman & stabilo yang sedang dilewati saat baca maupun saat riffling
     LaunchedEffect(activeCenterPage) {
         for (p in intArrayOf(activeCenterPage, activeCenterPage + 1, activeCenterPage - 1, activeCenterPage + 2)) {
-            if (p in 1..QuranData.TOTAL_PAGES && getCachedBitmap(p) == null) {
-                launch {
-                    if (loadPageBitmap(p) != null) {
-                        cacheVersion++
+            if (p in 1..QuranData.TOTAL_PAGES) {
+                if (getCachedBitmap(p) == null) {
+                    launch {
+                        if (loadPageBitmap(p) != null) {
+                            cacheVersion++
+                        }
+                    }
+                } else if (HighlightManager.getCachedStrokes(p) == null) {
+                    launch {
+                        if (HighlightManager.preloadStrokes(p)) {
+                            cacheVersion++
+                        }
                     }
                 }
             }
         }
     }
 
-    var zoomScale by remember(currentPage) { mutableFloatStateOf(1f) }
-    var zoomOffset by remember(currentPage) { mutableStateOf(Offset.Zero) }
+    val latestCurrentPage by rememberUpdatedState(currentPage)
+    val latestOnPageChanged by rememberUpdatedState(onPageChanged)
+    val latestOnSingleTap by rememberUpdatedState(onSingleTap)
+    val latestOnStrokeSelected by rememberUpdatedState(onStrokeSelected)
+    val latestOnHighlightsModified by rememberUpdatedState(onHighlightsModified)
+    val latestGetCachedBitmap by rememberUpdatedState(getCachedBitmap)
+
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var zoomOffset by remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(currentPage) {
+        zoomScale = 1f
+        zoomOffset = Offset.Zero
+    }
 
     var curlDirection by remember { mutableIntStateOf(0) }
     var originCorner by remember { mutableStateOf(Offset.Zero) }
     var touchPoint by remember { mutableStateOf(Offset.Zero) }
     var isAnimatingRelease by remember { mutableStateOf(false) }
+    var releaseJob by remember { mutableStateOf<Job?>(null) }
+    var pendingReleaseTargetPage by remember { mutableIntStateOf(-1) }
 
     val animProgress = remember { Animatable(0f) }
 
@@ -319,6 +351,9 @@ fun InteractivePageCurlReader(
         val pillRect = remember { RectF() }
         val reflectMatrix = remember { Matrix() }
         val householderMatrix = remember { Matrix() }
+        val householderValues = remember { FloatArray(9).apply { this[8] = 1f } }
+        val clipOutX = remember { FloatArray(8) }
+        val clipOutY = remember { FloatArray(8) }
 
         val clipUnderPath = remember { Path() }
         val clipBacksidePath = remember { Path() }
@@ -326,11 +361,11 @@ fun InteractivePageCurlReader(
         // Helper untuk menghitung Rect gambar halaman saat ini (memperhitungkan zoom/pan & tumpukan 3 halaman).
         // Halaman mushaf dipusatkan secara vertikal 100% penuh di tengah layar (persis aplikasi Quran asli)
         // tanpa didorong naik ke atas oleh badge nomor halaman!
-        fun computePageRect(): Rect {
-            val bmp = currBitmap
+        fun computePageRect(pageNum: Int): Rect {
+            val bmp = latestGetCachedBitmap(pageNum)
             val bw = (bmp?.width ?: 1024).toFloat().coerceAtLeast(1f)
             val bh = (bmp?.height ?: 1656).toFloat().coerceAtLeast(1f)
-            val isRightPage = (currentPage % 2 == 1)
+            val isRightPage = (pageNum % 2 == 1)
             val stackTotalWidth = 10f * density
             val availW = (w - stackTotalWidth).coerceAtLeast(1f)
             val pageAreaLeft = if (isRightPage) 0f else stackTotalWidth
@@ -342,7 +377,7 @@ fun InteractivePageCurlReader(
             return Rect(left, top, left + dw, top + dh)
         }
 
-        fun screenToNormalizedPage(pos: Offset): Pair<Float, Float>? {
+        fun screenToNormalizedPage(pageNum: Int, pos: Offset): Pair<Float, Float>? {
             // Undo zoom/pan transform first
             val unzoomedX = if (zoomScale > 1.01f) {
                 (pos.x - (w / 2f + zoomOffset.x)) / zoomScale + w / 2f
@@ -354,7 +389,7 @@ fun InteractivePageCurlReader(
             } else {
                 pos.y
             }
-            val r = computePageRect()
+            val r = computePageRect(pageNum)
             if (r.width() <= 1 || r.height() <= 1) return null
             val nx = ((unzoomedX - r.left) / r.width().toFloat()).coerceIn(0.01f, 0.99f)
             val ny = ((unzoomedY - r.top) / r.height().toFloat()).coerceIn(0.01f, 0.99f)
@@ -364,11 +399,26 @@ fun InteractivePageCurlReader(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(currentPage, w, h, isHighlightMode, isEraserMode, selectedBrushColor) {
+                .pointerInput(w, h, isHighlightMode, isEraserMode, selectedBrushColor) {
                     val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        if (isAnimatingRelease) return@awaitEachGesture
+                        var activePage = latestCurrentPage
+
+                        // Jika animasi balik kertas sebelumnya masih berjalan saat jari menyentuh layar lagi,
+                        // selesaikan perpindahan halaman secara instan agar swipe beruntun selalu responsif 1x geser!
+                        if (isAnimatingRelease) {
+                            releaseJob?.cancel()
+                            releaseJob = null
+                            val pending = pendingReleaseTargetPage
+                            pendingReleaseTargetPage = -1
+                            curlDirection = 0
+                            isAnimatingRelease = false
+                            if (pending in 1..QuranData.TOTAL_PAGES && pending != activePage) {
+                                activePage = pending
+                                latestOnPageChanged(pending)
+                            }
+                        }
 
                         // ====================================================
                         // MODE 1: STABILO KUAS ORGANIK / PENGHAPUS
@@ -376,11 +426,11 @@ fun InteractivePageCurlReader(
                         if (isHighlightMode) {
                             activeBrushRawPoints.clear()
                             livePreviewStroke = null
-                            val startNorm = screenToNormalizedPage(down.position)
+                            val startNorm = screenToNormalizedPage(activePage, down.position)
                             if (startNorm != null) {
                                 if (isEraserMode) {
-                                    if (HighlightManager.eraseStrokeAt(currentPage, startNorm.first, startNorm.second)) {
-                                        onHighlightsModified()
+                                    if (HighlightManager.eraseStrokeAt(activePage, startNorm.first, startNorm.second)) {
+                                        latestOnHighlightsModified()
                                     }
                                 } else {
                                     activeBrushRawPoints.add(startNorm)
@@ -419,11 +469,11 @@ fun InteractivePageCurlReader(
                                 }
 
                                 val change = pressed.first()
-                                val norm = screenToNormalizedPage(change.position)
+                                val norm = screenToNormalizedPage(activePage, change.position)
                                 if (norm != null) {
                                     if (isEraserMode) {
-                                        if (HighlightManager.eraseStrokeAt(currentPage, norm.first, norm.second)) {
-                                            onHighlightsModified()
+                                        if (HighlightManager.eraseStrokeAt(activePage, norm.first, norm.second)) {
+                                            latestOnHighlightsModified()
                                         }
                                     } else {
                                         activeBrushRawPoints.add(norm)
@@ -442,13 +492,13 @@ fun InteractivePageCurlReader(
                                 val lastPt = activeBrushRawPoints.last()
                                 val dragSpan = hypot(lastPt.first - firstPt.first, lastPt.second - firstPt.second)
                                 val existingHit = if (dragSpan < 0.015f) {
-                                    HighlightManager.findStrokeAt(currentPage, firstPt.first, firstPt.second)
+                                    HighlightManager.findStrokeAt(activePage, firstPt.first, firstPt.second)
                                 } else null
 
                                 if (existingHit != null) {
                                     activeBrushRawPoints.clear()
                                     livePreviewStroke = null
-                                    onStrokeSelected(existingHit)
+                                    latestOnStrokeSelected(existingHit)
                                 } else {
                                     val finalStroke = HighlightManager.buildGuidedOrganicStroke(
                                         activeBrushRawPoints.toList(),
@@ -457,9 +507,9 @@ fun InteractivePageCurlReader(
                                     activeBrushRawPoints.clear()
                                     livePreviewStroke = null
                                     if (finalStroke != null) {
-                                        HighlightManager.addStroke(currentPage, finalStroke)
-                                        onHighlightsModified()
-                                        onStrokeSelected(finalStroke)
+                                        HighlightManager.addStroke(activePage, finalStroke)
+                                        latestOnHighlightsModified()
+                                        latestOnStrokeSelected(finalStroke)
                                     }
                                 }
                             } else {
@@ -483,7 +533,16 @@ fun InteractivePageCurlReader(
                         while (true) {
                             val event = awaitPointerEvent()
                             val pressed = event.changes.filter { it.pressed }
-                            if (pressed.isEmpty()) break
+                            if (pressed.isEmpty()) {
+                                // Catat posisi & waktu terakhir saat jari diangkat agar flick cepat-pendek tetap terbaca
+                                event.changes.firstOrNull()?.let { upChange ->
+                                    velocityTracker.addPosition(upChange.uptimeMillis, upChange.position)
+                                    val upDelta = upChange.positionChange()
+                                    totalDx += upDelta.x
+                                    totalDy += upDelta.y
+                                }
+                                break
+                            }
 
                             if (pressed.size >= 2) {
                                 isPinching = true
@@ -532,7 +591,7 @@ fun InteractivePageCurlReader(
                                         downPos.y > h * 0.75f -> h
                                         else -> downPos.y
                                     }
-                                    if (totalDx > 0f && currentPage < QuranData.TOTAL_PAGES) {
+                                    if (totalDx > 0f && activePage < QuranData.TOTAL_PAGES) {
                                         curlDirection = +1
                                         originCorner = Offset(0f, cornerY)
                                         val initPt = computeWeightedManualCurlPoint(
@@ -546,7 +605,7 @@ fun InteractivePageCurlReader(
                                         touchPoint = initPt
                                         isDraggingCurl = true
                                         change.consume()
-                                    } else if (totalDx < 0f && currentPage > 1) {
+                                    } else if (totalDx < 0f && activePage > 1) {
                                         curlDirection = -1
                                         originCorner = Offset(w, cornerY)
                                         val initPt = computeWeightedManualCurlPoint(
@@ -583,34 +642,42 @@ fun InteractivePageCurlReader(
                         }
 
                         if (!isDraggingCurl && !isPinching && hypot(totalDx, totalDy) <= touchSlop) {
-                            val tapNorm = screenToNormalizedPage(downPos)
+                            val tapNorm = screenToNormalizedPage(activePage, downPos)
                             val tappedStroke = if (tapNorm != null) {
-                                HighlightManager.findStrokeAt(currentPage, tapNorm.first, tapNorm.second)
+                                HighlightManager.findStrokeAt(activePage, tapNorm.first, tapNorm.second)
                             } else null
                             if (tappedStroke != null) {
-                                onStrokeSelected(tappedStroke)
+                                latestOnStrokeSelected(tappedStroke)
                             } else {
-                                onSingleTap()
+                                val tappedMarkedVerse = if (latestFullMutashabihat && tapNorm != null) {
+                                    PageMutashabihatOverlay.findMarkedVerseAt(activePage, tapNorm.first, tapNorm.second)
+                                } else null
+                                if (tappedMarkedVerse != null) {
+                                    latestOnMarkedVerseTapped(tappedMarkedVerse)
+                                } else {
+                                    latestOnSingleTap()
+                                }
                             }
                         } else if (isDraggingCurl && curlDirection != 0) {
                             val vx = velocityTracker.calculateVelocity().x
                             val startPt = touchPoint
                             val dir = curlDirection
                             val isMiddleGrab = originCorner.y in (h * 0.20f)..(h * 0.80f)
+                            // Gunakan jarak geser relatif (totalDx) + kecepatan flick + posisi layar
+                            // agar geseran dari tepi maupun tengah layar sama-sama responsif sekali tarik
+                            val minFlipDrag = w * 0.14f
                             val completeFlip = if (dir == +1) {
-                                startPt.x > w * 0.36f || vx > 400f
+                                totalDx > minFlipDrag || startPt.x > w * 0.34f || (vx > 220f && totalDx > touchSlop)
                             } else {
-                                startPt.x < w * 0.64f || vx < -400f
+                                totalDx < -minFlipDrag || startPt.x < w * 0.66f || (vx < -220f && totalDx < -touchSlop)
                             }
 
-                            // Target akhir diperluas sedikit melewati tepi luar (w * 2.15f / -w * 1.15f)
-                            // agar lipatan, bayangan, dan garis tepi kertas benar-benar meluncur keluar layar
-                            // 100% mulus sebelum state halaman berpindah (tidak ada efek "klik"/snap mendadak!)
+                            // Target akhir diperluas melewati tepi luar agar lipatan & bayangan meluncur keluar mulus
                             val targetPt = if (completeFlip) {
                                 if (dir == +1) {
-                                    Offset(w * 2.15f, originCorner.y)
+                                    Offset(w * 1.95f, originCorner.y)
                                 } else {
-                                    Offset(-w * 1.15f, originCorner.y)
+                                    Offset(-w * 0.95f, originCorner.y)
                                 }
                             } else {
                                 if (dir == +1) {
@@ -629,33 +696,41 @@ fun InteractivePageCurlReader(
                                 h * 0.025f
                             }
 
+                            val targetPage = if (completeFlip) {
+                                (activePage + dir).coerceIn(1, QuranData.TOTAL_PAGES)
+                            } else {
+                                activePage
+                            }
+                            pendingReleaseTargetPage = targetPage
                             isAnimatingRelease = true
-                            scope.launch {
-                                animProgress.snapTo(0f)
-                                animProgress.animateTo(
-                                    targetValue = 1f,
-                                    animationSpec = tween(
-                                        durationMillis = if (completeFlip) 440 else 320,
-                                        easing = CubicBezierEasing(0.22f, 0.94f, 0.32f, 1f)
-                                    )
-                                ) {
-                                    val t = value
-                                    val parabolicSag = sin(t * Math.PI.toFloat()) * (1f - t) * gravityDropArc
-                                    touchPoint = Offset(
-                                        x = startPt.x + (targetPt.x - startPt.x) * t,
-                                        y = startPt.y + (targetPt.y - startPt.y) * t + parabolicSag
-                                    )
+                            releaseJob?.cancel()
+                            releaseJob = scope.launch {
+                                try {
+                                    animProgress.snapTo(0f)
+                                    animProgress.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = tween(
+                                            durationMillis = if (completeFlip) 280 else 220,
+                                            easing = CubicBezierEasing(0.22f, 0.94f, 0.32f, 1f)
+                                        )
+                                    ) {
+                                        val t = value
+                                        val parabolicSag = sin(t * Math.PI.toFloat()) * (1f - t) * gravityDropArc
+                                        touchPoint = Offset(
+                                            x = startPt.x + (targetPt.x - startPt.x) * t,
+                                            y = startPt.y + (targetPt.y - startPt.y) * t + parabolicSag
+                                        )
+                                    }
+                                    if (targetPage != activePage) {
+                                        latestOnPageChanged(targetPage)
+                                    }
+                                    pendingReleaseTargetPage = -1
+                                    curlDirection = 0
+                                    isAnimatingRelease = false
+                                    releaseJob = null
+                                } catch (_: kotlinx.coroutines.CancellationException) {
+                                    // Di-interrupt oleh sentuhan baru; perpindahan halaman sudah diselesaikan di handler down
                                 }
-                                val targetPage = if (completeFlip) {
-                                    (currentPage + dir).coerceIn(1, QuranData.TOTAL_PAGES)
-                                } else {
-                                    currentPage
-                                }
-                                if (targetPage != currentPage) {
-                                    onPageChanged(targetPage)
-                                }
-                                curlDirection = 0
-                                isAnimatingRelease = false
                             }
                         }
                     }
@@ -735,8 +810,8 @@ fun InteractivePageCurlReader(
                 }
                 topBmp = getCachedBitmap(topPageNum)
                 underBmp = getCachedBitmap(underPageNum)
-                topStrokes = HighlightManager.getStrokes(topPageNum)
-                underStrokes = HighlightManager.getStrokes(underPageNum)
+                topStrokes = HighlightManager.getCachedStrokes(topPageNum).orEmpty()
+                underStrokes = HighlightManager.getCachedStrokes(underPageNum).orEmpty()
             } else {
                 effectiveDir = 0
                 topPageNum = currentPage
@@ -752,6 +827,8 @@ fun InteractivePageCurlReader(
             }
 
             // Case 1: Idle (no active curl & no active riffling)
+            // Baca versi overlay agar Canvas langsung redraw saat span halaman selesai dihitung di IO
+            val drawFullMutashabihat = fullMutashabihatMode && mutashabihatOverlayVersion >= 0
             if (effectiveDir == 0) {
                 canvas.save()
                 if (zoomScale > 1.01f) {
@@ -778,7 +855,8 @@ fun InteractivePageCurlReader(
                     drawFooter = true,
                     statusBarTopPx = statusBarTopPx,
                     navBarBottomPx = navBarBottomPx,
-                    mushafTypeface = mushafTypeface
+                    mushafTypeface = mushafTypeface,
+                    fullMutashabihatMode = drawFullMutashabihat
                 )
                 canvas.restore()
                 return@Canvas
@@ -808,7 +886,8 @@ fun InteractivePageCurlReader(
                     drawFooter = true,
                     statusBarTopPx = statusBarTopPx,
                     navBarBottomPx = navBarBottomPx,
-                    mushafTypeface = mushafTypeface
+                    mushafTypeface = mushafTypeface,
+                    fullMutashabihatMode = drawFullMutashabihat
                 )
                 return@Canvas
             }
@@ -838,10 +917,22 @@ fun InteractivePageCurlReader(
                 drawFooter = true,
                 statusBarTopPx = statusBarTopPx,
                 navBarBottomPx = navBarBottomPx,
-                mushafTypeface = mushafTypeface
+                mushafTypeface = mushafTypeface,
+                fullMutashabihatMode = drawFullMutashabihat
             )
 
-            buildHalfPlanePolygon(clipUnderPath, w, h, mx, my, ux, uy)
+            buildCurlClipPolygons(
+                outUnderPath = clipUnderPath,
+                outBacksidePath = clipBacksidePath,
+                w = w,
+                h = h,
+                mx = mx,
+                my = my,
+                ux = ux,
+                uy = uy,
+                outX = clipOutX,
+                outY = clipOutY
+            )
 
             // 2. Inside the lifted region, draw the UNDERLYING page + its highlights + cast shadow
             canvas.save()
@@ -866,7 +957,8 @@ fun InteractivePageCurlReader(
                 drawFooter = true,
                 statusBarTopPx = statusBarTopPx,
                 navBarBottomPx = navBarBottomPx,
-                mushafTypeface = mushafTypeface
+                mushafTypeface = mushafTypeface,
+                fullMutashabihatMode = drawFullMutashabihat
             )
 
             // Alpha bayangan & garis lipatan memudar lembut (fade-out) saat kertas hampir menempel rata
@@ -892,8 +984,6 @@ fun InteractivePageCurlReader(
             canvas.restore()
 
             // 3. Draw the BACKSIDE of the curled sheet (including faint bleed-through of highlights!)
-            buildReflectedFlapPolygon(clipBacksidePath, w, h, mx, my, ux, uy)
-
             canvas.save()
             canvas.clipPath(clipBacksidePath.asAndroidPath())
 
@@ -910,13 +1000,11 @@ fun InteractivePageCurlReader(
             val r11 = 1f - 2f * uy * uy
             reflectMatrix.reset()
             reflectMatrix.postTranslate(-mx, -my)
-            householderMatrix.setValues(
-                floatArrayOf(
-                    r00, r01, 0f,
-                    r10, r11, 0f,
-                    0f, 0f, 1f
-                )
-            )
+            householderValues[0] = r00
+            householderValues[1] = r01
+            householderValues[3] = r10
+            householderValues[4] = r11
+            householderMatrix.setValues(householderValues)
             reflectMatrix.postConcat(householderMatrix)
             reflectMatrix.postTranslate(mx, my)
 
@@ -1126,103 +1214,70 @@ private fun constrainCurlPoint(
     return Offset(tx, ty)
 }
 
-private fun buildHalfPlanePolygon(
-    outPath: Path,
+private fun buildCurlClipPolygons(
+    outUnderPath: Path,
+    outBacksidePath: Path,
     w: Float,
     h: Float,
     mx: Float,
     my: Float,
     ux: Float,
-    uy: Float
+    uy: Float,
+    outX: FloatArray,
+    outY: FloatArray
 ) {
-    val rect = listOf(
-        Offset(0f, 0f),
-        Offset(w, 0f),
-        Offset(w, h),
-        Offset(0f, h)
-    )
-    val clipped = clipPolygonHalfPlane(rect, mx, my, ux, uy)
-    outPath.reset()
-    if (clipped.isNotEmpty()) {
-        outPath.moveTo(clipped[0].x, clipped[0].y)
-        for (i in 1 until clipped.size) {
-            outPath.lineTo(clipped[i].x, clipped[i].y)
+    var count = 0
+    var prevX = 0f
+    var prevY = h
+    var prevDist = (prevX - mx) * ux + (prevY - my) * uy
+
+    for (edge in 0 until 4) {
+        val currX: Float
+        val currY: Float
+        when (edge) {
+            0 -> { currX = 0f; currY = 0f }
+            1 -> { currX = w; currY = 0f }
+            2 -> { currX = w; currY = h }
+            else -> { currX = 0f; currY = h }
         }
-        outPath.close()
-    }
-}
-
-private fun buildReflectedFlapPolygon(
-    outPath: Path,
-    w: Float,
-    h: Float,
-    mx: Float,
-    my: Float,
-    ux: Float,
-    uy: Float
-) {
-    val rect = listOf(
-        Offset(0f, 0f),
-        Offset(w, 0f),
-        Offset(w, h),
-        Offset(0f, h)
-    )
-    val lifted = clipPolygonHalfPlane(rect, mx, my, ux, uy)
-    outPath.reset()
-    if (lifted.isNotEmpty()) {
-        val first = reflectPoint(lifted[0], mx, my, ux, uy)
-        outPath.moveTo(first.x, first.y)
-        for (i in 1 until lifted.size) {
-            val pt = reflectPoint(lifted[i], mx, my, ux, uy)
-            outPath.lineTo(pt.x, pt.y)
-        }
-        outPath.close()
-    }
-}
-
-private fun reflectPoint(p: Offset, mx: Float, my: Float, ux: Float, uy: Float): Offset {
-    val d = (p.x - mx) * ux + (p.y - my) * uy
-    return Offset(p.x - 2f * d * ux, p.y - 2f * d * uy)
-}
-
-private fun clipPolygonHalfPlane(
-    poly: List<Offset>,
-    mx: Float,
-    my: Float,
-    ux: Float,
-    uy: Float
-): List<Offset> {
-    if (poly.isEmpty()) return emptyList()
-    val result = ArrayList<Offset>(8)
-    var prev = poly.last()
-    var prevDist = (prev.x - mx) * ux + (prev.y - my) * uy
-
-    for (curr in poly) {
-        val currDist = (curr.x - mx) * ux + (curr.y - my) * uy
+        val currDist = (currX - mx) * ux + (currY - my) * uy
         if (currDist >= 0f) {
             if (prevDist < 0f) {
                 val t = prevDist / (prevDist - currDist)
-                result.add(
-                    Offset(
-                        prev.x + (curr.x - prev.x) * t,
-                        prev.y + (curr.y - prev.y) * t
-                    )
-                )
+                outX[count] = prevX + (currX - prevX) * t
+                outY[count] = prevY + (currY - prevY) * t
+                count++
             }
-            result.add(curr)
+            outX[count] = currX
+            outY[count] = currY
+            count++
         } else if (prevDist >= 0f) {
             val t = prevDist / (prevDist - currDist)
-            result.add(
-                Offset(
-                    prev.x + (curr.x - prev.x) * t,
-                    prev.y + (curr.y - prev.y) * t
-                )
-            )
+            outX[count] = prevX + (currX - prevX) * t
+            outY[count] = prevY + (currY - prevY) * t
+            count++
         }
-        prev = curr
+        prevX = currX
+        prevY = currY
         prevDist = currDist
     }
-    return result
+
+    outUnderPath.reset()
+    outBacksidePath.reset()
+    if (count > 0) {
+        outUnderPath.moveTo(outX[0], outY[0])
+        val d0 = (outX[0] - mx) * ux + (outY[0] - my) * uy
+        outBacksidePath.moveTo(outX[0] - 2f * d0 * ux, outY[0] - 2f * d0 * uy)
+        for (i in 1 until count) {
+            val px = outX[i]
+            val py = outY[i]
+            outUnderPath.lineTo(px, py)
+            val d = (px - mx) * ux + (py - my) * uy
+            outBacksidePath.lineTo(px - 2f * d * ux, py - 2f * d * uy)
+        }
+        outUnderPath.close()
+        outBacksidePath.close()
+    }
 }
 
 /**
@@ -1302,7 +1357,8 @@ internal fun drawPageWithArabicFooter(
     drawFooter: Boolean,
     statusBarTopPx: Float = 0f,
     navBarBottomPx: Float = 0f,
-    mushafTypeface: Typeface? = null
+    mushafTypeface: Typeface? = null,
+    fullMutashabihatMode: Boolean = false
 ) {
     // Indikator Halaman Kanan (Ganjil) vs Halaman Kiri (Genap) ala Mushaf Cetak & Aplikasi Quran Resmi:
     // - Halaman Ganjil (1, 3, 5...): Halaman Kanan -> Tumpukan 3 halaman di tepi KANAN luar, bayangan jilidan di KIRI dalam
@@ -1336,6 +1392,21 @@ internal fun drawPageWithArabicFooter(
         val top = ((h - dh) * 0.5f).roundToInt()
         dstRect.set(left, top, left + dw, top + dh)
         canvas.drawBitmap(bmp, null, dstRect, pagePaint)
+
+        // Penanda lembut Mode Full Mutasyabihat (di bawah stabilo pengguna agar tidak pernah menimpa stabilo)
+        if (fullMutashabihatMode) {
+            val spans = PageMutashabihatOverlay.getCachedSpans(pageNumber)
+            if (!spans.isNullOrEmpty()) {
+                PageMutashabihatOverlay.drawMarkers(
+                    canvas = canvas,
+                    spans = spans,
+                    pageDstRect = dstRect,
+                    paint = highlightPaint,
+                    density = density,
+                    nightMode = nightMode
+                )
+            }
+        }
 
         // Gambar seluruh coretan Stabilo Kuas Organik di atas halaman mushaf
         if (strokes.isNotEmpty()) {
@@ -1463,6 +1534,53 @@ internal fun drawMushafFooterCapsule(
     canvas.drawText(labelText, centerX, textBaseline, mainTextPaint)
 }
 
+private val SheetBgColorsNight = intArrayOf(
+    android.graphics.Color.rgb(24, 24, 26),
+    android.graphics.Color.rgb(31, 31, 34),
+    android.graphics.Color.rgb(38, 38, 42)
+)
+
+private val SheetBgColorsDay = intArrayOf(
+    android.graphics.Color.rgb(244, 239, 225),
+    android.graphics.Color.rgb(236, 230, 214),
+    android.graphics.Color.rgb(227, 220, 202)
+)
+
+private val SpineNightColors = intArrayOf(
+    android.graphics.Color.argb(135, 0, 0, 0),
+    android.graphics.Color.argb(45, 0, 0, 0),
+    android.graphics.Color.argb(0, 0, 0, 0)
+)
+
+private val SpineDayColors = intArrayOf(
+    android.graphics.Color.argb(68, 95, 82, 60),
+    android.graphics.Color.argb(24, 95, 82, 60),
+    android.graphics.Color.argb(0, 95, 82, 60)
+)
+
+private val SpineStops = floatArrayOf(0f, 0.45f, 1f)
+
+private object SpineGradientCache {
+    private var cachedW = -1f
+    private var cachedDensity = -1f
+    private var cachedNight = false
+    private var leftSpineGradient: LinearGradient? = null
+    private var rightSpineGradient: LinearGradient? = null
+
+    fun get(isRightPage: Boolean, w: Float, density: Float, nightMode: Boolean): LinearGradient {
+        if (w != cachedW || density != cachedDensity || nightMode != cachedNight) {
+            cachedW = w
+            cachedDensity = density
+            cachedNight = nightMode
+            val spineW = 18f * density
+            val colors = if (nightMode) SpineNightColors else SpineDayColors
+            leftSpineGradient = LinearGradient(0f, 0f, spineW, 0f, colors, SpineStops, Shader.TileMode.CLAMP)
+            rightSpineGradient = LinearGradient(w, 0f, w - spineW, 0f, colors, SpineStops, Shader.TileMode.CLAMP)
+        }
+        return if (isRightPage) leftSpineGradient!! else rightSpineGradient!!
+    }
+}
+
 /**
  * Menggambar:
  * 1. Tumpukan 3 lembar halaman (*3-Page Stack Edge*) di pinggir luar halaman:
@@ -1486,19 +1604,7 @@ internal fun drawMushafBookEdgesAndSpine(
     linePaint.strokeWidth = (1.1f * density).coerceAtLeast(1f)
 
     // Warna 3 lapis tumpukan kertas (dari terdalam ke terluar semakin sedikit lebih teduh)
-    val sheetBgColors = if (nightMode) {
-        intArrayOf(
-            android.graphics.Color.rgb(24, 24, 26),
-            android.graphics.Color.rgb(31, 31, 34),
-            android.graphics.Color.rgb(38, 38, 42)
-        )
-    } else {
-        intArrayOf(
-            android.graphics.Color.rgb(244, 239, 225),
-            android.graphics.Color.rgb(236, 230, 214),
-            android.graphics.Color.rgb(227, 220, 202)
-        )
-    }
+    val sheetBgColors = if (nightMode) SheetBgColorsNight else SheetBgColorsDay
     val creaseLineColor = if (nightMode) {
         android.graphics.Color.argb(150, 85, 82, 74)
     } else {
@@ -1507,6 +1613,7 @@ internal fun drawMushafBookEdgesAndSpine(
 
     fillPaint.shader = null
     linePaint.color = creaseLineColor
+    val spineW = 18f * density
 
     if (isRightPage) {
         // Halaman Kanan (Ganjil): Tumpukan 3 lembar di tepi KANAN (w - stackTotalWidth .. w)
@@ -1524,25 +1631,7 @@ internal fun drawMushafBookEdgesAndSpine(
         }
 
         // Bayangan jilidan tengah buku (Spine Shadow) di tepi KIRI (0 .. spineW)
-        val spineW = 18f * density
-        fillPaint.shader = LinearGradient(
-            0f, 0f, spineW, 0f,
-            if (nightMode) {
-                intArrayOf(
-                    android.graphics.Color.argb(135, 0, 0, 0),
-                    android.graphics.Color.argb(45, 0, 0, 0),
-                    android.graphics.Color.argb(0, 0, 0, 0)
-                )
-            } else {
-                intArrayOf(
-                    android.graphics.Color.argb(68, 95, 82, 60),
-                    android.graphics.Color.argb(24, 95, 82, 60),
-                    android.graphics.Color.argb(0, 95, 82, 60)
-                )
-            },
-            floatArrayOf(0f, 0.45f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        fillPaint.shader = SpineGradientCache.get(true, w, density, nightMode)
         canvas.drawRect(0f, 0f, spineW, h, fillPaint)
         fillPaint.shader = null
     } else {
@@ -1560,25 +1649,7 @@ internal fun drawMushafBookEdgesAndSpine(
         }
 
         // Bayangan jilidan tengah buku (Spine Shadow) di tepi KANAN (w - spineW .. w)
-        val spineW = 18f * density
-        fillPaint.shader = LinearGradient(
-            w, 0f, w - spineW, 0f,
-            if (nightMode) {
-                intArrayOf(
-                    android.graphics.Color.argb(135, 0, 0, 0),
-                    android.graphics.Color.argb(45, 0, 0, 0),
-                    android.graphics.Color.argb(0, 0, 0, 0)
-                )
-            } else {
-                intArrayOf(
-                    android.graphics.Color.argb(68, 95, 82, 60),
-                    android.graphics.Color.argb(24, 95, 82, 60),
-                    android.graphics.Color.argb(0, 95, 82, 60)
-                )
-            },
-            floatArrayOf(0f, 0.45f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        fillPaint.shader = SpineGradientCache.get(false, w, density, nightMode)
         canvas.drawRect(w - spineW, 0f, w, h, fillPaint)
         fillPaint.shader = null
     }

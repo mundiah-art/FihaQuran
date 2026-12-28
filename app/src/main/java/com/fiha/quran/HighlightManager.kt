@@ -6,6 +6,7 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
+import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -104,13 +105,21 @@ object HighlightManager {
         File(highlightsDir, String.format(java.util.Locale.ROOT, "page%03d.json", page))
 
     /**
-     * Memuat cache stabilo halaman secara asinkron di IO thread agar `getStrokes()`
-     * di UI thread tidak pernah memblokir render halaman.
+     * Membaca coretan stabilo yang SUDAH ada di memori tanpa pernah melakukan Disk I/O.
+     * Aman dipanggil di UI thread / Compose Canvas draw lambda.
      */
-    suspend fun preloadStrokes(page: Int) {
-        if (memoryCache.containsKey(page)) return
-        withContext(Dispatchers.IO) {
-            getStrokes(page)
+    @Synchronized
+    fun getCachedStrokes(page: Int): List<BrushStroke>? = memoryCache[page]?.toList()
+
+    /**
+     * Memuat cache stabilo halaman secara asinkron di IO thread agar `getCachedStrokes()`
+     * di UI thread tidak pernah memblokir render halaman.
+     * @return true jika halaman baru saja dimuat dari disk dan memiliki coretan.
+     */
+    suspend fun preloadStrokes(page: Int): Boolean {
+        if (synchronized(this) { memoryCache.containsKey(page) }) return false
+        return withContext(Dispatchers.IO) {
+            getStrokes(page).isNotEmpty()
         }
     }
 
@@ -290,7 +299,12 @@ object HighlightManager {
                 obj.put("pts", ptsArr)
                 arr.put(obj)
             }
-            f.writeText(arr.toString())
+            val tmp = java.io.File(dir, f.name + ".tmp")
+            tmp.writeText(arr.toString())
+            if (!tmp.renameTo(f)) {
+                f.delete()
+                tmp.renameTo(f)
+            }
         } catch (_: Throwable) {
         }
     }
@@ -335,7 +349,9 @@ object HighlightManager {
         val isMostlyHorizontal = dxTotal > dyTotal * 1.4f
 
         // Rata-rata Y terbobot untuk mempermudah stabilo lurus mengikuti baris mushaf tanpa terlihat kaku
-        val avgY = workingPoints.map { it.second }.average().toFloat()
+        var sumY = 0f
+        for (i in workingPoints.indices) sumY += workingPoints[i].second
+        val avgY = sumY / workingPoints.size
 
         // Subsample & smooth titik-titik agar kurva kuas mengalir lembut
         val resampled = ArrayList<BrushPoint>()
@@ -384,9 +400,48 @@ object HighlightManager {
         )
     }
 
-    // Reusable objects for zero-allocation Canvas drawing
-    private val strokePath = Path()
-    private val bristlePath = Path()
+    private data class RibbonCacheKey(
+        val strokeId: Long,
+        val seed: Int,
+        val pointCount: Int,
+        val left: Int,
+        val top: Int,
+        val width: Int,
+        val height: Int
+    )
+
+    private class CachedRibbon(val mainPath: Path, val bristlePath: Path)
+
+    // Cache poligon pita kuas per (stroke + rect layar) agar 60-120fps page curl & riffling bebas recompute sin/cos
+    private val ribbonCache = LruCache<RibbonCacheKey, CachedRibbon>(96)
+
+    // Reusable scratch buffers untuk buildOrganicBrushRibbonPath (hanya diakses di UI thread saat draw)
+    private var bufSx = FloatArray(64)
+    private var bufSy = FloatArray(64)
+    private var bufUpperX = FloatArray(64)
+    private var bufUpperY = FloatArray(64)
+    private var bufLowerX = FloatArray(64)
+    private var bufLowerY = FloatArray(64)
+    private var bufInnerUpperX = FloatArray(64)
+    private var bufInnerUpperY = FloatArray(64)
+    private var bufInnerLowerX = FloatArray(64)
+    private var bufInnerLowerY = FloatArray(64)
+
+    private fun ensureScratchCapacity(n: Int) {
+        if (bufSx.size >= n) return
+        val newCap = max(n, bufSx.size * 2)
+        bufSx = FloatArray(newCap)
+        bufSy = FloatArray(newCap)
+        bufUpperX = FloatArray(newCap)
+        bufUpperY = FloatArray(newCap)
+        bufLowerX = FloatArray(newCap)
+        bufLowerY = FloatArray(newCap)
+        bufInnerUpperX = FloatArray(newCap)
+        bufInnerUpperY = FloatArray(newCap)
+        bufInnerLowerX = FloatArray(newCap)
+        bufInnerLowerY = FloatArray(newCap)
+    }
+
     private val darkMultiplyMode = PorterDuffXfermode(PorterDuff.Mode.DARKEN)
     private val nightScreenMode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
 
@@ -402,9 +457,13 @@ object HighlightManager {
         nightMode: Boolean
     ) {
         if (strokes.isEmpty()) return
-        val rw = pageDstRect.width().toFloat()
-        val rh = pageDstRect.height().toFloat()
-        if (rw <= 1f || rh <= 1f) return
+        val rwInt = pageDstRect.width()
+        val rhInt = pageDstRect.height()
+        if (rwInt <= 1 || rhInt <= 1) return
+        val leftInt = pageDstRect.left
+        val topInt = pageDstRect.top
+        val rw = rwInt.toFloat()
+        val rh = rhInt.toFloat()
 
         val oldXfer = paint.xfermode
         val oldStyle = paint.style
@@ -412,22 +471,39 @@ object HighlightManager {
         paint.xfermode = if (nightMode) nightScreenMode else darkMultiplyMode
 
         for (stroke in strokes) {
+            if (stroke.points.size < 2) continue
             val brushColor = BrushColor.fromId(stroke.colorId)
             val baseColor = if (nightMode) brushColor.nightArgb else brushColor.dayArgb
 
-            buildOrganicBrushRibbonPath(
-                outMainPath = strokePath,
-                outBristlePath = bristlePath,
-                stroke = stroke,
-                left = pageDstRect.left.toFloat(),
-                top = pageDstRect.top.toFloat(),
-                rw = rw,
-                rh = rh
+            val key = RibbonCacheKey(
+                strokeId = stroke.id,
+                seed = stroke.seed,
+                pointCount = stroke.points.size,
+                left = leftInt,
+                top = topInt,
+                width = rwInt,
+                height = rhInt
             )
+            var ribbon = ribbonCache.get(key)
+            if (ribbon == null) {
+                val mainP = Path()
+                val bristleP = Path()
+                buildOrganicBrushRibbonPath(
+                    outMainPath = mainP,
+                    outBristlePath = bristleP,
+                    stroke = stroke,
+                    left = leftInt.toFloat(),
+                    top = topInt.toFloat(),
+                    rw = rw,
+                    rh = rh
+                )
+                ribbon = CachedRibbon(mainP, bristleP)
+                ribbonCache.put(key, ribbon)
+            }
 
             // 1. Lapisan utama sapuan kuas stabilo
             paint.color = baseColor
-            canvas.drawPath(strokePath, paint)
+            canvas.drawPath(ribbon.mainPath, paint)
 
             // 2. Lapisan aksen serat kuas dalam (memberi tekstur tinta kuas basah yang khas di tepi sapuan)
             val a = (android.graphics.Color.alpha(baseColor) * 0.45f).toInt()
@@ -435,7 +511,7 @@ object HighlightManager {
             val g = android.graphics.Color.green(baseColor)
             val b = android.graphics.Color.blue(baseColor)
             paint.color = android.graphics.Color.argb(a, r, g, b)
-            canvas.drawPath(bristlePath, paint)
+            canvas.drawPath(ribbon.bristlePath, paint)
         }
 
         paint.xfermode = oldXfer
@@ -465,24 +541,25 @@ object HighlightManager {
         val baseHalfH = (stroke.thicknessNorm * rh * 0.5f).coerceAtLeast(6f)
         val seedFloat = (stroke.seed and 0x7FFF).toFloat()
 
-        // Hitung koordinat layar setiap titik
+        // Hitung koordinat layar setiap titik menggunakan scratch buffer reusable
         val n = pts.size
-        val sx = FloatArray(n)
-        val sy = FloatArray(n)
+        ensureScratchCapacity(n)
+        val sx = bufSx
+        val sy = bufSy
         for (i in 0 until n) {
             sx[i] = left + pts[i].nx * rw
             sy[i] = top + pts[i].ny * rh
         }
 
-        val upperX = FloatArray(n)
-        val upperY = FloatArray(n)
-        val lowerX = FloatArray(n)
-        val lowerY = FloatArray(n)
+        val upperX = bufUpperX
+        val upperY = bufUpperY
+        val lowerX = bufLowerX
+        val lowerY = bufLowerY
 
-        val innerUpperX = FloatArray(n)
-        val innerUpperY = FloatArray(n)
-        val innerLowerX = FloatArray(n)
-        val innerLowerY = FloatArray(n)
+        val innerUpperX = bufInnerUpperX
+        val innerUpperY = bufInnerUpperY
+        val innerLowerX = bufInnerLowerX
+        val innerLowerY = bufInnerLowerY
 
         for (i in 0 until n) {
             val prevIdx = (i - 1).coerceAtLeast(0)

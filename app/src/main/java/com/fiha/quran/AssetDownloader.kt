@@ -45,7 +45,6 @@ object AssetDownloader {
     private var cancelled = false
     private var lastPost = 0L
     private val main = Handler(Looper.getMainLooper())
-    private val digits = Regex("\\d+")
     private val imageExt = setOf("png", "jpg", "jpeg", "webp")
 
     fun start(url: String) {
@@ -87,45 +86,84 @@ object AssetDownloader {
         val zip = File(root, "quran-pages.zip")
         val part = File(root, "quran-pages.zip.part")
         if (!zip.exists()) {
-            download(url, part)
+            ResumableZipHelper.downloadWithResume(
+                url = url,
+                partFile = part,
+                userAgent = "FihaQuran",
+                httpErrorLabel = "saat mengunduh.\nURL: $url",
+                isCancelled = { cancelled },
+                onProgress = { done, total ->
+                    publish(State(Phase.DOWNLOADING, done, total, "Mengunduh…"))
+                }
+            )
             if (!part.renameTo(zip)) throw IOException("Gagal menyimpan file unduhan")
         }
-        extract(zip)
+        ResumableZipHelper.extractPageImages(
+            zipFile = zip,
+            pagesDir = Storage.pagesDir,
+            allowedExt = imageExt,
+            targetFileForPage = Storage::pageFile,
+            isCancelled = { cancelled },
+            onProgress = { done, total ->
+                publish(State(Phase.EXTRACTING, done, total, "Mengekstrak…"))
+            }
+        )
         zip.delete()
-    }
 
-    private fun download(url: String, part: File) {
-        var existing = if (part.exists()) part.length() else 0L
+        val missing = Storage.missingPages()
+        if (missing.isNotEmpty()) {
+            throw IOException("${missing.size} halaman tidak ada di zip (contoh: ${missing.take(5).joinToString()})")
+        }
+    }
+}
+
+/**
+ * Helper bersama untuk mengunduh ZIP dengan dukungan HTTP Range resume dan mengekstrak
+ * file gambar halaman (`page001.png` .. `page604.png`) secara atomik.
+ * Dipakai oleh [AssetDownloader] (Classic) dan [QpcV2PageRenderer] (1421H Madani).
+ */
+internal object ResumableZipHelper {
+    private val digitsRegex = Regex("\\d+")
+
+    fun downloadWithResume(
+        url: String,
+        partFile: File,
+        userAgent: String,
+        httpErrorLabel: String,
+        isCancelled: () -> Boolean,
+        onProgress: (done: Long, total: Long) -> Unit
+    ) {
+        var existing = if (partFile.exists()) partFile.length() else 0L
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
             readTimeout = 30_000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "FihaQuran")
+            setRequestProperty("User-Agent", userAgent)
             if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
         }
         try {
             val append = when (val code = conn.responseCode) {
                 HttpURLConnection.HTTP_PARTIAL -> true
                 HttpURLConnection.HTTP_OK -> {
-                    existing = 0
+                    existing = 0L
                     false
                 }
                 416 -> return // file .part sudah lengkap
-                else -> throw IOException("HTTP $code saat mengunduh.\nURL: $url")
+                else -> throw IOException("HTTP $code $httpErrorLabel")
             }
             val len = conn.contentLengthLong
             val total = if (len > 0) existing + len else -1L
             var done = existing
             conn.inputStream.use { input ->
-                FileOutputStream(part, append).use { out ->
+                FileOutputStream(partFile, append).use { out ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
-                        if (cancelled) throw IOException("Dibatalkan")
+                        if (isCancelled()) throw IOException("Dibatalkan")
                         val n = input.read(buf)
                         if (n < 0) break
                         out.write(buf, 0, n)
                         done += n
-                        publish(State(Phase.DOWNLOADING, done, total, "Mengunduh…"))
+                        onProgress(done, total)
                     }
                 }
             }
@@ -137,22 +175,29 @@ object AssetDownloader {
         }
     }
 
-    private fun extract(zipFile: File) {
-        val pagesDir = Storage.pagesDir
+    fun extractPageImages(
+        zipFile: File,
+        pagesDir: File,
+        allowedExt: Set<String>,
+        targetFileForPage: (Int) -> File,
+        isCancelled: () -> Boolean,
+        onProgress: (done: Long, total: Long) -> Unit
+    ) {
         if (!pagesDir.exists() && !pagesDir.mkdirs()) throw IOException("Gagal membuat ${pagesDir.path}")
 
         ZipFile(zipFile).use { zf ->
             val entries = zf.entries().toList().filter {
-                !it.isDirectory && it.name.substringAfterLast('.').lowercase() in imageExt
+                !it.isDirectory && it.name.substringAfterLast('.').lowercase() in allowedExt
             }
             if (entries.isEmpty()) throw IOException("Zip tidak berisi gambar halaman")
 
+            val total = entries.size.toLong()
             entries.forEachIndexed { i, entry ->
-                if (cancelled) throw IOException("Dibatalkan")
+                if (isCancelled()) throw IOException("Dibatalkan")
                 val base = entry.name.substringAfterLast('/')
-                val num = digits.findAll(base).lastOrNull()?.value?.toIntOrNull()
+                val num = digitsRegex.findAll(base).lastOrNull()?.value?.toIntOrNull()
                 if (num != null && num in 1..QuranData.TOTAL_PAGES) {
-                    val target = Storage.pageFile(num)
+                    val target = targetFileForPage(num)
                     val tmp = File(pagesDir, target.name + ".tmp")
                     zf.getInputStream(entry).use { input ->
                         FileOutputStream(tmp).use { input.copyTo(it, 64 * 1024) }
@@ -162,13 +207,8 @@ object AssetDownloader {
                         tmp.renameTo(target)
                     }
                 }
-                publish(State(Phase.EXTRACTING, (i + 1).toLong(), entries.size.toLong(), "Mengekstrak…"))
+                onProgress((i + 1).toLong(), total)
             }
-        }
-
-        val missing = Storage.missingPages()
-        if (missing.isNotEmpty()) {
-            throw IOException("${missing.size} halaman tidak ada di zip (contoh: ${missing.take(5).joinToString()})")
         }
     }
 }

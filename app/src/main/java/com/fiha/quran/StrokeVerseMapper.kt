@@ -1,7 +1,13 @@
 package com.fiha.quran
 
+import android.content.Context
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Rect
+import android.util.LruCache
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
@@ -32,11 +38,11 @@ object PageLayoutAnalyzer {
         }
     }
 
-    private val cache = HashMap<Int, Layout>()
+    private val cache = LruCache<Int, Layout>(128)
 
     @Synchronized
     fun analyze(page: Int): Layout? {
-        cache[page]?.let { return it }
+        cache.get(page)?.let { return it }
         val file = when {
             Storage.v2PageFile(page).exists() -> Storage.v2PageFile(page)
             Storage.pageFile(page).exists() -> Storage.pageFile(page)
@@ -48,7 +54,8 @@ object PageLayoutAnalyzer {
         BitmapFactory.decodeFile(file.path, bounds)
         if (bounds.outWidth <= 0) return null
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= 700) sample *= 2
+        // Lebar ~340px sudah sangat cukup untuk proyeksi garis baris & 4x lebih hemat RAM/CPU dibanding 700px
+        while (bounds.outWidth / (sample * 2) >= 340) sample *= 2
         val bmp = BitmapFactory.decodeFile(
             file.path,
             BitmapFactory.Options().apply { inSampleSize = sample }
@@ -61,9 +68,11 @@ object PageLayoutAnalyzer {
         bmp.recycle()
 
         fun isInk(c: Int): Boolean {
-            if (Color.alpha(c) < 100) return false
-            val lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000
-            return lum < 130
+            if ((c ushr 24) < 100) return false
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            return ((r * 77 + g * 150 + b * 29) shr 8) < 130
         }
 
         val rowInk = IntArray(h)
@@ -106,7 +115,7 @@ object PageLayoutAnalyzer {
             }
         }
         val layout = Layout(gridLines, top.toFloat() / h, (bottom + 1).toFloat() / h, boxes)
-        cache[page] = layout
+        cache.put(page, layout)
         return layout
     }
 }
@@ -197,5 +206,184 @@ object StrokeVerseMapper {
             selected.addAll(picked)
         }
         return Mapped(selected, lines)
+    }
+}
+
+/**
+ * Penanda visual lembut untuk Mode Full Mutasyabihat pada halaman mushaf.
+ * - Menghitung rentang koordinat ternormalisasi (0..1) per baris untuk setiap ayat yang memiliki
+ *   pasangan mutasyabihat tercatat, lalu menyimpannya di cache memori per halaman agar geseran tetap ringan.
+ * - Menggambar garis bawah bertitik lembut satu warna aksen tanpa menimpa stabilo pengguna.
+ */
+object PageMutashabihatOverlay {
+
+    data class VerseLineSpan(
+        val verseKey: String,
+        val line: Int,
+        val left: Float,
+        val right: Float,
+        val top: Float,
+        val bottom: Float,
+        val bookCount: Int
+    )
+
+    private val pageCache = LruCache<Int, List<VerseLineSpan>>(128)
+    private var cachedDashDensity = -1f
+    private var cachedDashEffect: DashPathEffect? = null
+
+    private fun getDashEffect(density: Float): DashPathEffect {
+        val existing = cachedDashEffect
+        if (existing != null && cachedDashDensity == density) return existing
+        val created = DashPathEffect(floatArrayOf(4.5f * density, 3.5f * density), 0f)
+        cachedDashDensity = density
+        cachedDashEffect = created
+        return created
+    }
+
+    @Synchronized
+    fun getCachedSpans(page: Int): List<VerseLineSpan>? = pageCache.get(page)
+
+    @Synchronized
+    fun invalidate() {
+        pageCache.evictAll()
+    }
+
+    fun computePageSpans(page: Int, context: Context): List<VerseLineSpan> {
+        getCachedSpans(page)?.let { return it }
+        MutashabihatEngine.ensureFullMutashabihatIndex(context)
+        val pageWords = QuranTextRepository.pageWords(page) ?: return emptyList()
+        val layout = PageLayoutAnalyzer.analyze(page) ?: return emptyList()
+
+        val pitch = (layout.bottom - layout.top) / layout.gridLines
+        if (pitch <= 0f) return emptyList()
+
+        val result = ArrayList<VerseLineSpan>()
+        val wordsByLine = pageWords.groupBy { it.line }
+
+        for ((line, lineWords) in wordsByLine) {
+            if (line !in 1..layout.gridLines || lineWords.isEmpty()) continue
+            val box = layout.boxes[line]
+            val xMin = box?.xMin ?: 0.08f
+            val xMax = box?.xMax ?: 0.92f
+            val span = xMax - xMin
+            val lineTop = layout.top + (line - 1) * pitch
+            val lineBottom = layout.top + line * pitch
+
+            val weights = lineWords.map { w ->
+                if (w.isEnd) 1.2f else max(1, ArabicText.normalize(w.text).length).toFloat()
+            }
+            val total = weights.sum().coerceAtLeast(1f)
+
+            // Kelompokkan kata berurutan milik ayat yang sama pada baris ini
+            var cum = 0f
+            var curVerse: String? = null
+            var curLeft = 1f
+            var curRight = 0f
+
+            fun flushCur() {
+                val vk = curVerse ?: return
+                if (curRight > curLeft && MutashabihatEngine.hasMutashabihat(vk)) {
+                    result.add(
+                        VerseLineSpan(
+                            verseKey = vk,
+                            line = line,
+                            left = curLeft.coerceIn(0f, 1f),
+                            right = curRight.coerceIn(0f, 1f),
+                            top = lineTop.coerceIn(0f, 1f),
+                            bottom = lineBottom.coerceIn(0f, 1f),
+                            bookCount = MutashabihatEngine.bookCountForVerse(vk)
+                        )
+                    )
+                }
+                curVerse = null
+                curLeft = 1f
+                curRight = 0f
+            }
+
+            for ((i, w) in lineWords.withIndex()) {
+                val right = xMax - (cum / total) * span
+                val left = xMax - ((cum + weights[i]) / total) * span
+                cum += weights[i]
+                if (w.isEnd) continue
+
+                if (w.verseKey != curVerse) {
+                    flushCur()
+                    curVerse = w.verseKey
+                    curLeft = left
+                    curRight = right
+                } else {
+                    curLeft = min(curLeft, left)
+                    curRight = max(curRight, right)
+                }
+            }
+            flushCur()
+        }
+
+        synchronized(this) {
+            pageCache.put(page, result)
+        }
+        return result
+    }
+
+    /** Menemukan ayat bertanda yang diketuk pada koordinat ternormalisasi (nx, ny) halaman. */
+    fun findMarkedVerseAt(page: Int, nx: Float, ny: Float): String? {
+        val spans = getCachedSpans(page) ?: return null
+        val padX = 0.008f
+        val padY = 0.006f
+        for (s in spans) {
+            if (nx in (s.left - padX)..(s.right + padX) &&
+                ny in (s.top - padY)..(s.bottom + padY)
+            ) {
+                return s.verseKey
+            }
+        }
+        return null
+    }
+
+    /**
+     * Menggambar garis bawah bertitik lembut satu warna aksen (hijau zamrud lembut) pada ayat bermutasyabihat.
+     * Dua tingkat halus: ayat yang dicatat >= 3 kitab sedikit lebih tegas dibanding 1–2 kitab/Huffaz.
+     */
+    fun drawMarkers(
+        canvas: Canvas,
+        spans: List<VerseLineSpan>,
+        pageDstRect: Rect,
+        paint: Paint,
+        density: Float,
+        nightMode: Boolean
+    ) {
+        if (spans.isEmpty() || pageDstRect.width() <= 1 || pageDstRect.height() <= 1) return
+        val w = pageDstRect.width().toFloat()
+        val h = pageDstRect.height().toFloat()
+        val l = pageDstRect.left.toFloat()
+        val t = pageDstRect.top.toFloat()
+
+        val prevStyle = paint.style
+        val prevStrokeWidth = paint.strokeWidth
+        val prevPathEffect = paint.pathEffect
+        val prevColor = paint.color
+
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.pathEffect = getDashEffect(density)
+
+        for (s in spans) {
+            val isStrong = s.bookCount >= 3
+            paint.color = if (nightMode) {
+                if (isStrong) Color.argb(185, 102, 187, 154) else Color.argb(115, 102, 187, 154)
+            } else {
+                if (isStrong) Color.argb(175, 27, 122, 90) else Color.argb(105, 27, 122, 90)
+            }
+            paint.strokeWidth = (if (isStrong) 1.9f else 1.2f) * density
+            val x1 = l + s.left * w
+            val x2 = l + s.right * w
+            val y = t + s.bottom * h - 1.5f * density
+            canvas.drawLine(x1, y, x2, y, paint)
+        }
+
+        paint.style = prevStyle
+        paint.strokeWidth = prevStrokeWidth
+        paint.pathEffect = prevPathEffect
+        paint.color = prevColor
     }
 }

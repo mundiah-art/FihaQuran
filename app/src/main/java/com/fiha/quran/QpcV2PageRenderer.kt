@@ -108,7 +108,6 @@ object QpcV2PageRenderer {
     private var lastPost = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     var zipListener: ZipListener? = null
-    private val digitsRegex = Regex("\\d+")
 
     @Synchronized
     private fun ensureOverlays(context: Context): Map<Int, PageOverlayData> {
@@ -236,6 +235,7 @@ object QpcV2PageRenderer {
             BitmapFactory.Options().apply {
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
+                inMutable = true
             }
         ) ?: return@withContext null
 
@@ -445,84 +445,29 @@ object QpcV2PageRenderer {
         val zip = File(v2Root, "images_1120.zip")
         val part = File(v2Root, "images_1120.zip.part")
         if (!zip.exists()) {
-            downloadZipWithResume(V2_ZIP_URL, part)
+            ResumableZipHelper.downloadWithResume(
+                url = V2_ZIP_URL,
+                partFile = part,
+                userAgent = "FihaQuran-Android",
+                httpErrorLabel = "saat mengunduh Mushaf 1421H",
+                isCancelled = { zipCancelled },
+                onProgress = { done, total ->
+                    publishZip(ZipState(ZipPhase.DOWNLOADING, done, total, "Mengunduh…"))
+                }
+            )
             if (!part.renameTo(zip)) throw IOException("Gagal menyimpan file zip 1421H")
         }
-        extractZip(zip)
+        ResumableZipHelper.extractPageImages(
+            zipFile = zip,
+            pagesDir = Storage.v2PagesDir,
+            allowedExt = setOf("png"),
+            targetFileForPage = Storage::v2PageFile,
+            isCancelled = { zipCancelled },
+            onProgress = { done, total ->
+                publishZip(ZipState(ZipPhase.EXTRACTING, done, total, "Mengekstrak…"))
+            }
+        )
         zip.delete()
-    }
-
-    private fun downloadZipWithResume(url: String, part: File) {
-        var existing = if (part.exists()) part.length() else 0L
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "FihaQuran-Android")
-            if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
-        }
-        try {
-            val append = when (val code = conn.responseCode) {
-                HttpURLConnection.HTTP_PARTIAL -> true
-                HttpURLConnection.HTTP_OK -> {
-                    existing = 0L
-                    false
-                }
-                416 -> return
-                else -> throw IOException("HTTP $code saat mengunduh Mushaf 1421H")
-            }
-            val len = conn.contentLengthLong
-            val total = if (len > 0) existing + len else -1L
-            var done = existing
-            conn.inputStream.use { input ->
-                FileOutputStream(part, append).use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        if (zipCancelled) throw IOException("Dibatalkan")
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        done += n
-                        publishZip(ZipState(ZipPhase.DOWNLOADING, done, total, "Mengunduh…"))
-                    }
-                }
-            }
-            if (total > 0 && done < total) {
-                throw IOException("Unduhan terputus. Tekan Unduh lagi untuk melanjutkan.")
-            }
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun extractZip(zipFile: File) {
-        val pagesDir = Storage.v2PagesDir
-        if (!pagesDir.exists() && !pagesDir.mkdirs()) throw IOException("Gagal membuat ${pagesDir.path}")
-
-        ZipFile(zipFile).use { zf ->
-            val entries = zf.entries().toList().filter {
-                !it.isDirectory && it.name.endsWith(".png", ignoreCase = true)
-            }
-            if (entries.isEmpty()) throw IOException("Zip tidak berisi gambar halaman")
-
-            entries.forEachIndexed { i, entry ->
-                if (zipCancelled) throw IOException("Dibatalkan")
-                val base = entry.name.substringAfterLast('/')
-                val num = digitsRegex.findAll(base).lastOrNull()?.value?.toIntOrNull()
-                if (num != null && num in 1..QuranData.TOTAL_PAGES) {
-                    val target = Storage.v2PageFile(num)
-                    val tmp = File(pagesDir, target.name + ".tmp")
-                    zf.getInputStream(entry).use { input ->
-                        FileOutputStream(tmp).use { input.copyTo(it, 64 * 1024) }
-                    }
-                    if (!tmp.renameTo(target)) {
-                        target.delete()
-                        tmp.renameTo(target)
-                    }
-                }
-                publishZip(ZipState(ZipPhase.EXTRACTING, (i + 1).toLong(), entries.size.toLong(), "Mengekstrak…"))
-            }
-        }
 
         val avail = Storage.v2AvailableCount()
         if (avail < QuranData.TOTAL_PAGES) {
